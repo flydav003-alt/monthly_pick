@@ -316,14 +316,17 @@ def main():
     page = build_html(L, last, prev, perf_prev, rep, len(L), fresh)
     (out / "index.html").write_text(page, encoding="utf-8")
     ymk = pd.Timestamp(last).strftime("%Y-%m")
-    (out / "history" / f"{ymk}.html").write_text(page, encoding="utf-8")
+    is_preview = pd.Timestamp(last).day < 11  # 預覽版只更新首頁，不寫入歷史，也不佔用當月名額
+    if not is_preview:
+        (out / "history" / f"{ymk}.html").write_text(page, encoding="utf-8")
 
     new = L.head(3)[["stock_id", "name", "close", "score"]].copy()
     new.insert(0, "rank", [1, 2, 3])
     new.insert(0, "date", str(pd.Timestamp(last).date()))
     old = pd.read_csv(hist_f, dtype={"stock_id": str}) if hist_f.exists() else pd.DataFrame()
     old = old[old["date"] != str(pd.Timestamp(last).date())] if len(old) else old
-    pd.concat([old, new], ignore_index=True).to_csv(hist_f, index=False, encoding="utf-8-sig")
+    if not is_preview:
+        pd.concat([old, new], ignore_index=True).to_csv(hist_f, index=False, encoding="utf-8-sig")
     L.drop(columns=["rev_yoy_series", "px_series"]).head(30)[["rank", "stock_id", "name", "score", "close", "yoy_3m", "gm_ttm", "cfo_ni", "pe", "mom", "val20"]].to_csv(out / "latest_top30.csv", index=False, encoding="utf-8-sig")
     print(f"完成：{out/'index.html'}")
     print(L.head(10)[["rank", "stock_id", "name", "score", "close"]].round(1).to_string(index=False))
