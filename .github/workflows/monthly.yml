@@ -2,12 +2,15 @@ name: monthly-pick
 
 on:
   schedule:
-    # 台灣時間每月 11~14 日 18:30（UTC 10:30）。報告當月出過就會自動略過，所以只有第一次成功的那天會真的執行
+    # 台灣時間 18:30（UTC 10:30）兩組排程：
+    # 1) 每月 11~14 日：當月月報還沒出就出完整月報（11 日當天出；若 11 日是週末，訊號日要等到下個交易日，後面幾天會自動補上）
     - cron: "30 10 11-14 * *"
+    # 2) 每週六：只更新股價與趨勢燈號（數分鐘）
+    - cron: "30 10 * * 6"
   workflow_dispatch:
     inputs:
       force:
-        description: "本月已有報告也重做 (true/false)"
+        description: "強制重做完整月報（會覆蓋本月紀錄）(true/false)"
         default: "false"
 
 permissions:
@@ -28,16 +31,20 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: pip install -r requirements.txt
-      - name: Run monthly pick
+      - name: Run weekly (light) or monthly (full)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: |
-          FORCE=""
-          if [ "${{ github.event.inputs.force }}" = "true" ]; then FORCE="--force"; fi
-          python monthly_pick.py --cache cache --out docs --token "$FINMIND_TOKEN" $FORCE
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            python monthly_pick.py --cache cache --out docs --token "$FINMIND_TOKEN" --force
+          else
+            python monthly_pick.py --cache cache --out docs --token "$FINMIND_TOKEN" --weekly
+          fi
       - name: Commit results
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A cache docs
-          git diff --cached --quiet && echo "no changes" || (git commit -m "monthly pick $(date +%Y-%m-%d)" && git push)
+          git add -A docs
+          # 只有出了新的月報才提交 cache（避免每週都把 18MB 資料庫寫進版本歷史）
+          if git status --porcelain docs/history | grep -q .; then git add -A cache; fi
+          git diff --cached --quiet && echo "no changes" || (git commit -m "weekly update $(date +%Y-%m-%d)" && git push)
