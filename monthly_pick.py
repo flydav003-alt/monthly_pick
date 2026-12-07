@@ -34,7 +34,11 @@ def compute(cache: Path):
     px = pd.read_csv(sg.csvpath(cache, "prices"), parse_dates=["date"], dtype={"stock_id": str})
     px = px.drop_duplicates(["date", "stock_id"], keep="last")
     adj = px.pivot(index="date", columns="stock_id", values="adj_close").sort_index().ffill(limit=5)
-    raw = px.pivot(index="date", columns="stock_id", values="close").sort_index()
+    raw = px.pivot(index="date", columns="stock_id", values="close").sort_index().ffill(limit=5)
+    # 單日漲跌超過 25%（台股有漲跌幅限制）多半是減資、分割等未調整事件 -> 當日報酬歸零（與回測一致）
+    _ret = adj.pct_change(fill_method=None)
+    _bad = (_ret.abs() > 0.25) & (adj.notna().cumsum() > 6)
+    adj = (1 + _ret.mask(_bad, 0).fillna(0)).cumprod().where(adj.notna())
     vol = px.pivot(index="date", columns="stock_id", values="volume").sort_index()
     e = len(adj) - 1
     mom = adj.iloc[e - 21] / adj.iloc[e - 126] - 1
@@ -49,7 +53,7 @@ def compute(cache: Path):
     L["val20"] = L["stock_id"].map(val20)
     L = L.sort_values("score", ascending=False).reset_index(drop=True)
     L["rank"] = np.arange(1, len(L) + 1)
-    return P, L, last, px, raw, rep
+    return P, L, last, px, raw, rep, adj
 
 
 # ───────────────────────── 小圖 ─────────────────────────
@@ -136,6 +140,101 @@ def flags(r, ind_count):
     return f
 
 
+# ───────────────────────── 歷史換股紀錄 ─────────────────────────
+def sim_history(P, adj, last, n_months=25):
+    """回測模擬：過去每月 11 日後的訊號日，用同一套規則 B 取前 3 名（未實際購買）。"""
+    tot = sum(WEIGHTS.values())
+    cur_m = pd.Timestamp(last).to_period("M")
+    first = {}
+    for d in sorted(P["date"].unique()):
+        d = pd.Timestamp(d)
+        m = d.to_period("M")
+        if m < cur_m and d.day >= 11:
+            first.setdefault(m, d)
+    idx = adj.index
+    out = []
+    for m in sorted(first)[-n_months:]:
+        d = first[m]
+        e = idx.searchsorted(d, side="right") - 1
+        if e - 126 < 0:
+            continue
+        g = P[(P["date"] == d) & P["composite"].notna()].copy()
+        g["mom"] = g["stock_id"].map(adj.iloc[e - 21] / adj.iloc[e - 126] - 1)
+        for f in WEIGHTS:
+            g["r_" + f] = g[f].rank(pct=True) * 100
+        g["score"] = sum(w * g["r_" + f].fillna(0) for f, w in WEIGHTS.items()) / tot
+        out.append((d, "回測模擬", [(r.stock_id, r.score) for r in g.nlargest(3, "score").itertuples()]))
+    return out
+
+
+def build_periods(sigs, raw, adj):
+    """sigs: [(訊號日, 來源, [(代號, 分數)])]，由舊到新。入場=訊號日後第一個交易日收盤，出場=下一次訊號日後第一個交易日收盤。"""
+    idx = raw.index
+    res = []
+    for i, (d, src, picks) in enumerate(sigs):
+        a = idx.searchsorted(d, side="right")
+        if a >= len(idx):
+            continue  # 尚未入場
+        if i + 1 < len(sigs):
+            b, open_ = idx.searchsorted(sigs[i + 1][0], side="right"), False
+        else:
+            b, open_ = len(idx) - 1, True
+        if b >= len(idx):
+            b, open_ = len(idx) - 1, True
+        if b <= a and not open_:
+            continue
+        rows = []
+        for sid, sc in picks:
+            if sid not in raw.columns:
+                continue
+            p0, p1 = raw[sid].iloc[a], raw[sid].iloc[b]
+            ret = adj[sid].iloc[b] / adj[sid].iloc[a] - 1 if sid in adj.columns else np.nan
+            rows.append(dict(sid=sid, score=sc, p0=p0, p1=p1, ret=ret))
+        rets = [r["ret"] for r in rows if pd.notna(r["ret"])]
+        res.append(dict(sig=d, src=src, a=idx[a], b=idx[b], open=open_, rows=rows, avg=float(np.mean(rets)) if rets else np.nan))
+    return res
+
+
+def render_period(p, names):
+    tag = '<span class="tag s-a">實際記錄</span>' if p["src"] == "實際記錄" else '<span class="tag s-b">回測模擬・未購買</span>'
+    st = '<span class="tag s-o">持有中，以最新收盤計</span>' if p["open"] else ""
+    trs = "".join(
+        f'<tr><td class="l">{r["sid"]} {html.escape(str(names.get(r["sid"], "")))}</td><td>{r["score"]:.0f}</td><td>{num(r["p0"],2)}</td><td>{num(r["p1"],2)}</td>'
+        f'<td class="{"up" if r["ret"] > 0 else "dn"}"><b>{pct(r["ret"],1,True)}</b></td></tr>'
+        for r in p["rows"]
+    )
+    cls_ = "up" if pd.notna(p["avg"]) and p["avg"] > 0 else "dn"
+    return (f'<div class="period"><div class="ph"><span><b>{p["sig"].strftime("%Y-%m-%d")}</b> 訊號 · 入場 {p["a"].strftime("%m/%d")} → {"最新" if p["open"] else "出場"} {p["b"].strftime("%m/%d")}</span>'
+            f'<span>{tag}{st}<span class="pr {cls_}">3檔平均 {pct(p["avg"],1,True)}</span></span></div>'
+            f'<table><tr><th class="l">股票</th><th>分數</th><th>入場價</th><th>{"最新價" if p["open"] else "出場價"}</th><th>報酬</th></tr>{trs}</table></div>')
+
+
+def render_history(periods, names, keep=3):
+    if not periods:
+        return '<div class="box">尚無足夠歷史可顯示。</div>'
+    ps = sorted(periods, key=lambda p: p["sig"], reverse=True)
+    closed = [p for p in ps if not p["open"] and pd.notna(p["avg"])]
+
+    def stats(lst):
+        if not lst:
+            return "–", "–", "–"
+        a = np.array([p["avg"] for p in lst])
+        return pct(a.mean(), 1, True), f"{(a > 0).mean():.0%}", pct(np.prod(1 + a) - 1, 0, True)
+
+    s3, s24 = stats(closed[:3]), stats(closed)
+    n_act = sum(1 for p in closed if p["src"] == "實際記錄")
+    head = (f'<div class="picks" style="grid-template-columns:repeat(3,1fr);margin-bottom:14px">'
+            f'<div class="card"><div class="cd">近 3 期（已結束）</div><div class="sc" style="font-size:26px">{s3[0]}</div><div class="cd">平均每期 · 勝率 {s3[1]} · 累積 {s3[2]}</div></div>'
+            f'<div class="card"><div class="cd">近 {len(closed)} 期（約 {len(closed)/12:.1f} 年）</div><div class="sc" style="font-size:26px">{s24[0]}</div><div class="cd">平均每期 · 勝率 {s24[1]} · 累積 {s24[2]}</div></div>'
+            f'<div class="card"><div class="cd">資料來源</div><div class="sc" style="font-size:26px">{n_act} / {len(closed)-n_act}</div><div class="cd">實際記錄期數 / 回測模擬期數</div></div></div>')
+    top = "".join(render_period(p, names) for p in ps[:keep])
+    rest = ps[keep:]
+    fold = (f'<details class="fold"><summary>展開更早的 {len(rest)} 期（回測模擬為主）</summary>' + "".join(render_period(p, names) for p in rest) + "</details>") if rest else ""
+    note = ('<div class="sub" style="margin-top:8px">報酬為「入場日收盤 → 出場日收盤」，採還原權息價計算（含股利）、<b>未扣手續費與證交稅</b>（回測中每月約吃掉 1% 左右）；入場價與出場價為當日實際收盤價，除權息時兩者算出的漲跌可能略有差異。'
+            '「回測模擬」是用同一套規則、當時已知的資料回推的名單，<b>你並沒有買</b>；它屬於事後可重現的紀錄，不能和實際成交混為一談。</div>')
+    return head + top + fold + note
+
+
 CSS = """
 *{box-sizing:border-box}body{background:#FCF8F0;color:#2b2a27;margin:0;padding:30px 18px 60px;font-family:-apple-system,'Noto Sans TC','Microsoft JhengHei',sans-serif;line-height:1.55}
 .wrap{max-width:1120px;margin:0 auto}h1{font-size:28px;margin:0}h2{font-size:19px;margin:38px 0 12px;border-left:5px solid #c9a96b;padding-left:10px}
@@ -159,6 +258,9 @@ td:first-child,th:first-child,td.l,th.l{text-align:left}.buy{color:#b03a2e;font-
 .up{color:#c0392b}.dn{color:#2e7d32}.c-g{background:#e6f2e3}.c-y{background:#fbf1d9}.c-r{background:#f8e1dd}
 .box{background:#fffdf8;border:1px solid #e8dfcb;border-left:6px solid #c9a96b;border-radius:10px;padding:14px 18px;font-size:13.5px}
 .box ul{margin:6px 0 0 18px;padding:0}.foot{font-size:12px;color:#8a8473;margin-top:34px}
+.period{background:#fffdf8;border:1px solid #e8dfcb;border-radius:12px;padding:10px 14px;margin:10px 0}.ph{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:13.5px;margin-bottom:6px}
+.pr{font-weight:800;font-size:15px;margin-left:8px}.tag{display:inline-block;font-size:11.5px;border-radius:10px;padding:1px 9px;margin-left:6px}.s-a{background:#f3e3b8;color:#6b4e0a}.s-b{background:#ebe7dd;color:#6b6558}.s-o{background:#e3eef8;color:#1f5fa8}
+details.fold{margin-top:10px}details.fold summary{cursor:pointer;color:#8a6d1f;font-weight:700;padding:8px 2px}
 @media(max-width:900px){.picks{grid-template-columns:1fr}}
 """
 
@@ -190,7 +292,7 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
 {''.join(f'<div class="warn">⚠ {x}</div>' for x in fl)}</div>"""
 
 
-def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh):
+def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄"):
     top3, nxt = L.head(3), L.iloc[3:10]
     ind_count = top3["industry"].value_counts().to_dict() if "industry" in L.columns else {}
     cards = "".join(pick_card(r, r.rev_yoy_series, r.px_series, ind_count) for r in top3.itertuples())
@@ -198,23 +300,32 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh):
     # 換股指令
     cur = list(top3["stock_id"])
     rows = ""
+    def info(sid):
+        return perf_prev.get(sid, {})
+    def money(x):
+        return "–" if pd.isna(x) else f"{x:,.2f}"
     if prev is not None:
-        for sid in prev["stock_id"]:
+        prev_ids = list(prev["stock_id"])
+        for sid in prev_ids:
             if sid not in cur:
-                pr = perf_prev.get(sid, {})
-                rows += f'<tr><td class="l sell">賣出</td><td class="l">{sid} {html.escape(pr.get("name",""))}</td><td>{pct(pr.get("ret"),1,True)}</td><td class="l">不在本月前 3 名</td></tr>'
+                pr = info(sid)
+                rows += (f'<tr><td class="l sell">賣出</td><td class="l">{sid} {html.escape(str(pr.get("name","")))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
+                         f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">不在本月前 3 名，下一個交易日賣出</td></tr>')
         for r in top3.itertuples():
-            if r.stock_id in set(prev["stock_id"]):
-                pr = perf_prev.get(r.stock_id, {})
-                rows += f'<tr><td class="l hold">續抱</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>{pct(pr.get("ret"),1,True)}</td><td class="l">仍在前 3 名</td></tr>'
+            if r.stock_id in prev_ids:
+                pr = info(r.stock_id)
+                rows += (f'<tr><td class="l hold">續抱</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
+                         f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">仍在前 3 名（分數 {r.score:.0f}）</td></tr>')
             else:
-                rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>–</td><td class="l">新進前 3 名，分數 {r.score:.0f}</td></tr>'
-        note = f"上次訊號日 {prev['date'].iloc[0]}；『上期報酬』為訊號日收盤到今日收盤（未含股利、未扣成本）"
+                rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">新進前 3 名，分數 {r.score:.0f}</td></tr>'
+        src_note = ("上期持股為你的<b>實際記錄</b>" if prev_src == "實際記錄" else "你尚無實際記錄，上期持股是<b>回測模擬</b>（假設你上月已依策略買進）")
+        note = f"{src_note}；上次訊號日 {prev['date'].iloc[0]}。報酬 = 入場日收盤 → 最新收盤，未含股利與交易成本"
     else:
         for r in top3.itertuples():
-            rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>–</td><td class="l">首次執行，分數 {r.score:.0f}</td></tr>'
-        note = "首次執行，尚無上期紀錄"
-    order = f'<table><tr><th class="l">動作</th><th class="l">股票</th><th>上期報酬</th><th class="l">原因</th></tr>{rows}</table><div class="sub" style="margin-top:6px">{note}。操作時點：本報告出爐後的下一個交易日，三檔等權重（各 1/3）。</div>'
+            rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">首次執行，分數 {r.score:.0f}</td></tr>'
+        note = "尚無上期紀錄"
+    order = (f'<table><tr><th class="l">動作</th><th class="l">股票</th><th>入場日</th><th>入場價</th><th>最新價</th><th>持有報酬</th><th class="l">原因</th></tr>{rows}</table>'
+             f'<div class="sub" style="margin-top:6px">{note}。操作時點：本報告出爐後的下一個交易日，三檔等權重（各 1/3）。更早的紀錄見下方「歷史換股紀錄」。</div>')
 
     # 前 10 名表
     def c(v, sc):
@@ -238,6 +349,8 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh):
 <h2>本月該買什麼</h2><div class="picks">{cards}</div>
 <h2>換股指令</h2>{order}
 <h2>前 10 名候選與關鍵數據</h2>{table10}
+
+<h2>歷史換股紀錄</h2>{hist_html}
 
 <h2>這份報告怎麼讀</h2><div class="box"><ul>
 <li><b>綜合分</b>：四個因子各自在股票池中排 0~100 百分位，營收加速算 2 份，其餘各 1 份，加權平均。分數是相對排名，不是目標價。</li>
@@ -278,7 +391,7 @@ def main():
 
         update_data.update_all(cache, a.token)
 
-    P, L, last, px, raw, rep = compute(cache)
+    P, L, last, px, raw, rep, adj = compute(cache)
     u = pd.read_csv(sg.csvpath(cache, "universe"), dtype={"stock_id": str}).set_index("stock_id")
     L["industry"] = L["stock_id"].map(u["industry"]).fillna("") if "industry" in u.columns else ""
     L["name"] = L["stock_id"].map(u["name"]).fillna(L.get("name"))
@@ -293,16 +406,30 @@ def main():
     L["rev_yoy_series"] = L["stock_id"].map(ys)
     L["px_series"] = L["stock_id"].map(ps)
 
+    names = u["name"].to_dict()
     hist_f = out / "picks_history.csv"
-    prev, perf_prev = None, {}
+    lp0 = pd.Timestamp(last)
+    act = []
     if hist_f.exists():
         h = pd.read_csv(hist_f, dtype={"stock_id": str})
-        h = h[h["date"] < str(pd.Timestamp(last).date())]
-        if len(h):
-            prev = h[h["date"] == h["date"].max()]
-            for r in prev.itertuples():
-                now = raw[r.stock_id].dropna().iloc[-1] if r.stock_id in raw.columns else np.nan
-                perf_prev[r.stock_id] = dict(ret=now / r.close - 1, name=r.name)
+        for d, g in h.groupby("date"):
+            act.append((pd.Timestamp(d), "實際記錄", [(r.stock_id, r.score) for r in g.sort_values("rank").itertuples()]))
+    act = [x for x in act if x[0] < lp0]  # 本期訊號不算「上期」
+    first_act = min([x[0] for x in act], default=None)
+    sim = [x for x in sim_history(P, adj, last) if first_act is None or x[0] < first_act]
+    sigs = sorted(sim + act, key=lambda x: x[0])
+
+    prev, perf_prev, prev_src = None, {}, "回測模擬"
+    if sigs:
+        d0, prev_src, picks0 = sigs[-1]
+        prev = pd.DataFrame({"date": [str(d0.date())] * len(picks0), "stock_id": [p[0] for p in picks0], "name": [names.get(p[0], "") for p in picks0]})
+        a0 = raw.index.searchsorted(d0, side="right")
+        for sid, _ in picks0:
+            if sid in raw.columns and a0 < len(raw):
+                perf_prev[sid] = dict(name=names.get(sid, ""), ret=adj[sid].iloc[-1] / adj[sid].iloc[a0] - 1,
+                                      entry_date=raw.index[a0].strftime("%m/%d"), entry_px=raw[sid].iloc[a0],
+                                      now_px=raw[sid].iloc[-1], now_date=raw.index[-1].strftime("%m/%d"))
+    hist_html = render_history(build_periods(sigs, raw, adj), names)
 
     from update_data import expected_quarter
 
@@ -313,7 +440,7 @@ def main():
              f"（法定期限後才視為已知）；股價至 {lp.date()}")
     if lp.day < 11:
         fresh += "。<b>注意：訊號日早於 11 日，本期部分公司月營收尚未公布，這是預覽版</b>"
-    page = build_html(L, last, prev, perf_prev, rep, len(L), fresh)
+    page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src)
     (out / "index.html").write_text(page, encoding="utf-8")
     ymk = pd.Timestamp(last).strftime("%Y-%m")
     is_preview = pd.Timestamp(last).day < 11  # 預覽版只更新首頁，不寫入歷史，也不佔用當月名額
