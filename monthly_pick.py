@@ -265,6 +265,146 @@ details.fold{margin-top:10px}details.fold summary{cursor:pointer;color:#8a6d1f;f
 """
 
 
+
+# ───────────────────────── 燈號：股池 / 大盤 120 日線濾網 ─────────────────────────
+# 規則（A′）：股池等權指數 > 120 日線，或 加權指數 > 120 日線 → 任一成立就持有；兩者都跌破才空手。
+# 回測 2014-09~2026-12：年化約 66%、最大回落 -45%（無濾網 64% / -70%）；濾網為事後設計，數字偏樂觀。
+REG_MA = 120
+REG_START, REG_END = "<!--REGIME-->", "<!--/REGIME-->"
+
+
+def light_adj(cache: Path):
+    """只讀股價，建立與 compute() 相同處理的還原價（每週燈號用，不碰財報）。"""
+    px = pd.read_csv(sg.csvpath(cache, "prices"), parse_dates=["date"], dtype={"stock_id": str})
+    px = px.drop_duplicates(["date", "stock_id"], keep="last")
+    adj = px.pivot(index="date", columns="stock_id", values="adj_close").sort_index().ffill(limit=5)
+    _ret = adj.pct_change(fill_method=None)
+    _bad = (_ret.abs() > 0.25) & (adj.notna().cumsum() > 6)
+    return (1 + _ret.mask(_bad, 0).fillna(0)).cumprod().where(adj.notna())
+
+
+def regime_calc(adj, cache: Path):
+    ret = adj.pct_change(fill_method=None)
+    pool = ret.where(ret.abs() < 0.25).mean(axis=1).fillna(0)
+    pidx = (1 + pool).cumprod()
+    b = pd.read_csv(sg.csvpath(cache, "benchmark"), parse_dates=["date"]).drop_duplicates("date").set_index("date")["adj_close"].sort_index()
+    tw = b.reindex(pidx.index).ffill()
+    pm, tm = pidx.rolling(REG_MA).mean(), tw.rolling(REG_MA).mean()
+    A, B = pidx > pm, tw > tm
+    n_on = (A.astype(int) + B.astype(int)).where(pm.notna() & tm.notna())
+    hold = (n_on > 0).where(n_on.notna())
+    h = hold.dropna().astype(int)
+    flips = h[h.diff().fillna(0) != 0]
+    st = int(n_on.iloc[-1])
+    run = 1
+    for v in h.values[::-1][1:]:
+        if v == h.iloc[-1]:
+            run += 1
+        else:
+            break
+    return dict(date=pidx.index[-1], state=st, pool_gap=float(pidx.iloc[-1] / pm.iloc[-1] - 1), tw_gap=float(tw.iloc[-1] / tm.iloc[-1] - 1),
+                pool=pidx, pool_ma=pm, tw=tw, tw_ma=tm, flips=flips, run=run, n=int(adj.iloc[-1].notna().sum()), tw_last=float(tw.iloc[-1]), tw_ma_last=float(tm.iloc[-1]))
+
+
+def _two_line(s, m, w=300, h=86, n=160):
+    s, m = s.dropna().tail(n), m.reindex(s.dropna().tail(n).index)
+    lo, hi = min(s.min(), m.min()), max(s.max(), m.max())
+    f = lambda i, x: f"{i/(len(s)-1)*w:.1f},{h-4-(x-lo)/((hi-lo) or 1)*(h-8):.1f}"
+    ps = " ".join(f(i, x) for i, x in enumerate(s.values))
+    pm_ = " ".join(f(i, x) for i, x in enumerate(m.values) if pd.notna(x))
+    ok = s.iloc[-1] > m.iloc[-1]
+    c = "#2e7d32" if ok else "#c0392b"
+    lx, ly = f(len(s) - 1, s.iloc[-1]).split(",")
+    return (f'<svg viewBox="0 0 {w} {h}" width="100%" height="{h}" preserveAspectRatio="none">'
+            f'<polyline fill="none" stroke="#b9ad8f" stroke-width="1.6" stroke-dasharray="4 3" points="{pm_}"/>'
+            f'<polyline fill="none" stroke="{c}" stroke-width="2" points="{ps}"/></svg>')
+
+
+REG_META = {
+    2: ("green", "綠燈", "全面站上", "兩條趨勢線都在 120 日線之上。照月報操作：買進 / 續抱。"),
+    1: ("yellow", "黃燈", "警戒，仍持有", "只有一條站上 120 日線。回測規則仍持有；若另一條也跌破就轉紅燈、下一個交易日全數出場。"),
+    0: ("red", "紅燈", "空手", "股池與大盤都跌破 120 日線。本月名單僅供觀察、不要買進；已持有者依規則下一個交易日出場，等任一條站回再進場。"),
+}
+
+
+def regime_html(R):
+    cls, nm, tag, act = REG_META[R["state"]]
+    lamp = "".join(f'<i class="lp {c}{" on" if c == cls else ""}"></i>' for c in ("red", "yellow", "green"))
+
+    def gauge(title, gap, last_s, ma_s, line):
+        pos = max(0, min(100, 50 + gap / 0.20 * 50))
+        col = "#2e7d32" if gap > 0 else "#c0392b"
+        return (f'<div class="gg"><div class="gt">{title}</div><div class="gv" style="color:{col}">{gap*100:+.1f}%</div>'
+                f'<div class="gs">距 {REG_MA} 日線 · {"站上" if gap > 0 else "跌破"}</div>'
+                f'<div class="gb"><span class="zero"></span><span class="mk" style="left:{pos:.0f}%;background:{col}"></span></div>'
+                f'<div class="gn"><span>−20%</span><span>0</span><span>+20%</span></div>{line}</div>')
+
+    g1 = gauge(f"股池等權指數（{R['n']} 檔平均）", R["pool_gap"], None, None, _two_line(R["pool"], R["pool_ma"]))
+    g2 = gauge("加權指數 ^TWII", R["tw_gap"], None, None, _two_line(R["tw"], R["tw_ma"]))
+    fl = R["flips"].tail(6)[::-1]
+    items = "".join(f'<li><b>{d.date()}</b>　{"🟢 回場（任一站回 120 日線）" if v == 1 else "🔴 轉空手（兩者都跌破）"}</li>' for d, v in fl.items())
+    since = R["flips"].index[-1].date() if len(R["flips"]) else "–"
+    return f"""{REG_START}
+<div class="reg {cls}">
+ <div class="rl">{lamp}</div>
+ <div class="rm"><div class="rk">趨勢燈號 · {R['date'].date()} 收盤</div>
+  <div class="rt">{nm}　<span>{tag}</span></div>
+  <div class="ra">{act}</div>
+  <div class="rs">目前狀態已持續 {R['run']} 個交易日（自 {since}）。收盤後判斷、<b>下一個交易日</b>執行。</div></div>
+ <div class="rg">{g1}{g2}</div>
+</div>
+<details class="fold"><summary>燈號規則、回測成績與最近轉換</summary><div class="box" style="margin-top:6px">
+<ul><li><b>規則</b>：股池等權指數 &gt; 120 日線，<b>或</b>加權指數 &gt; 120 日線，任一成立就持有；<b>兩者都跌破</b>才空手。股池＝名單內全部股票的每日報酬等權平均（不是每月選的 3 檔）。</li>
+<li><b>回測（2014-09~2026-12）</b>：規則B 無濾網年化約 64%、最大回落 −70%；加上此燈號年化約 66%、最大回落 −45%。樣本內／外回落分別約 −33%／−45%。</li>
+<li><b>限制</b>：濾網是看過歷史才選的；股池為事後挑選的強勢股；效果主要來自 2021–22 那一次大回檔。均線濾網比高點晚 1~2 個月才轉燈，<b>不能避開全部下跌</b>（2026-09 起的回檔，約在 10 月底才轉空手）。</li></ul>
+<div style="margin-top:8px"><b>最近 6 次轉換</b></div><ul>{items}</ul></div></details>
+{REG_END}"""
+
+
+REG_CSS = """
+.reg{display:grid;grid-template-columns:90px 1.1fr 1.5fr;gap:20px;align-items:center;background:#fffdf8;border:1px solid #e8dfcb;border-radius:16px;padding:18px 22px;box-shadow:0 1px 4px rgba(120,100,50,.1);border-left:8px solid #c9a96b}
+.reg.green{border-left-color:#2e7d32}.reg.yellow{border-left-color:#d9a21b}.reg.red{border-left-color:#c0392b;background:#fff8f6}
+.rl{display:flex;flex-direction:column;gap:9px;align-items:center;background:#2b2a27;border-radius:40px;padding:12px 0;width:58px;margin:0 auto}
+.lp{width:34px;height:34px;border-radius:50%;opacity:.18;display:block}.lp.red{background:#e74c3c}.lp.yellow{background:#f1c40f}.lp.green{background:#2ecc71}
+.lp.on{opacity:1;box-shadow:0 0 14px 3px currentColor}.lp.red.on{color:rgba(231,76,60,.7)}.lp.yellow.on{color:rgba(241,196,15,.7)}.lp.green.on{color:rgba(46,204,113,.7)}
+.rm .rk{font-size:12px;color:#9a7f3d;font-weight:700;letter-spacing:1px}.rt{font-size:30px;font-weight:800;margin:2px 0}.rt span{font-size:15px;color:#7a7467;font-weight:600}
+.ra{font-size:14px;margin:4px 0}.rs{font-size:12px;color:#8a8473;margin-top:6px}
+.rg{display:grid;grid-template-columns:1fr 1fr;gap:16px}.gg{background:#faf5e8;border-radius:12px;padding:10px 12px}
+.gt{font-size:12.5px;color:#6b5a30;font-weight:700}.gv{font-size:26px;font-weight:800;line-height:1.1}.gs{font-size:11.5px;color:#8a8473}
+.gb{position:relative;height:8px;background:#efe7d3;border-radius:5px;margin:8px 0 2px}.gb .zero{position:absolute;left:50%;top:-3px;width:2px;height:14px;background:#b9ad8f}
+.gb .mk{position:absolute;top:-4px;width:14px;height:16px;border-radius:5px;transform:translateX(-50%)}
+.gn{display:flex;justify-content:space-between;font-size:10px;color:#a89f88;margin-bottom:6px}
+@media(max-width:900px){.reg{grid-template-columns:1fr}.rg{grid-template-columns:1fr}}
+"""
+
+
+def regime_page(R):
+    return (f'<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>趨勢燈號 {R["date"].date()}</title><style>{CSS}{REG_CSS}</style></head><body><div class="wrap">'
+            f'<div class="hdr"><h1>趨勢燈號</h1><div><a href="index.html" class="pill">回月報</a></div></div><div style="margin-top:18px">{regime_html(R)}</div></div></body></html>')
+
+
+def regime_log(R, out: Path):
+    f = out / "regime_history.csv"
+    row = pd.DataFrame([dict(date=str(R["date"].date()), state=R["state"], pool_gap=round(R["pool_gap"], 4), tw_gap=round(R["tw_gap"], 4))])
+    old = pd.read_csv(f) if f.exists() else pd.DataFrame()
+    if len(old):
+        old = old[old["date"] != row["date"].iloc[0]]
+    pd.concat([old, row], ignore_index=True).to_csv(f, index=False)
+
+
+def regime_patch(index_f: Path, block: str):
+    """只換掉 index.html 內的燈號區塊；沒有標記就回傳 False。"""
+    if not index_f.exists():
+        return False
+    t = index_f.read_text(encoding="utf-8")
+    i, j = t.find(REG_START), t.find(REG_END)
+    if i < 0 or j < 0:
+        return False
+    index_f.write_text(t[:i] + block + t[j + len(REG_END):], encoding="utf-8")
+    return True
+
+
 def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
     fl = flags(r, ind_count)
     bars = "".join(bar(FACTOR_ZH[f], getattr(r, "r_" + f), w) for f, w in WEIGHTS.items())
@@ -292,7 +432,7 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
 {''.join(f'<div class="warn">⚠ {x}</div>' for x in fl)}</div>"""
 
 
-def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄"):
+def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None):
     top3, nxt = L.head(3), L.iloc[3:10]
     ind_count = top3["industry"].value_counts().to_dict() if "industry" in L.columns else {}
     cards = "".join(pick_card(r, r.rev_yoy_series, r.px_series, ind_count) for r in top3.itertuples())
@@ -340,12 +480,16 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
                '<div class="sub" style="margin-top:6px">第 4~10 名可作為備選：若前 3 名中有流動性不足或不想持有的標的，可由備選遞補（回測只驗證過嚴格取前 3 名）。</div>')
 
     ym = pd.Timestamp(last).strftime("%Y年%m月")
+    red_note = ('<div class="warn" style="font-size:14px;margin:12px 0 0"><b>紅燈：本月建議空手。</b>下方名單與換股指令是「若要持有」的排名結果，僅供觀察；轉回黃／綠燈再依名單進場。</div>'
+                if reg_state == 0 else "")
     html_ = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>每月選股報告 {ym}</title><style>{CSS}</style></head><body><div class="wrap">
+<title>每月選股報告 {ym}</title><style>{CSS}{REG_CSS}</style></head><body><div class="wrap">
 <div class="hdr"><div><h1>每月選股報告 · {ym}</h1>
 <div class="sub">訊號日 {pd.Timestamp(last).date()} 收盤 ｜ 股票池 {universe_n} 檔 ｜ 規則 B：2×營收加速 + 現金流 + 估值便宜 + 動能</div></div>
-<div><span class="pill">每月 11 日後執行</span>{"<span class=pill style=background:#fdf0e4;color:#8a4b14>預覽：訊號日早於11日</span>" if pd.Timestamp(last).day < 11 else ""}<span class="pill">最多持有 3 檔等權</span><span class="pill">不設停損</span></div></div>
+<div><span class="pill">月報：每月 11 日後第一個週六</span><span class="pill">燈號：每週六更新</span>{"<span class=pill style=background:#fdf0e4;color:#8a4b14>預覽：訊號日早於11日</span>" if pd.Timestamp(last).day < 11 else ""}<span class="pill">最多持有 3 檔等權</span><span class="pill">不設停損</span></div></div>
 
+<h2>趨勢燈號</h2>{reg_html}
+{red_note}
 <h2>本月該買什麼</h2><div class="picks">{cards}</div>
 <h2>換股指令</h2>{order}
 <h2>前 10 名候選與關鍵數據</h2>{table10}
@@ -377,19 +521,37 @@ def main():
     ap.add_argument("--token", default="")
     ap.add_argument("--no-fetch", action="store_true")
     ap.add_argument("--force", action="store_true", help="本月已出過報告也重做")
+    ap.add_argument("--weekly", action="store_true", help="每週模式：平常只更新燈號；每月 11 日後第一次執行才出完整月報")
     a = ap.parse_args()
     cache, out = Path(a.cache), Path(a.out)
     (out / "history").mkdir(parents=True, exist_ok=True)
 
     today = pd.Timestamp.now(tz="Asia/Taipei")
     ym = today.strftime("%Y-%m")
-    if not a.force and not a.no_fetch and (out / "history" / f"{ym}.html").exists():
-        print(f"{ym} 的報告已存在，略過（要重做請加 --force）")
-        return 0
-    if not a.no_fetch:
+    idx_f = out / "index.html"
+    if a.weekly:
         import update_data
 
-        update_data.update_all(cache, a.token)
+        rec_mode = today.day >= 11 and not (out / "history" / f"{ym}.html").exists()  # 本月月報還沒出 → 這次出完整月報
+        has_marker = idx_f.exists() and REG_START in idx_f.read_text(encoding="utf-8")
+        if not a.no_fetch:
+            update_data.update_all(cache, a.token, light=not rec_mode)
+        if not rec_mode and has_marker:
+            R = regime_calc(light_adj(cache), cache)
+            (out / "regime.html").write_text(regime_page(R), encoding="utf-8")
+            regime_patch(idx_f, regime_html(R))
+            regime_log(R, out)
+            print(f"每週燈號更新：{R['date'].date()} {REG_META[R['state']][1]} 股池 {R['pool_gap']:+.1%} 大盤 {R['tw_gap']:+.1%}")
+            return 0
+        print("本次出完整月報" if rec_mode else "首頁尚無燈號區塊，改出完整頁（預覽）")
+    else:
+        if not a.force and not a.no_fetch and (out / "history" / f"{ym}.html").exists():
+            print(f"{ym} 的報告已存在，略過（要重做請加 --force）")
+            return 0
+        if not a.no_fetch:
+            import update_data
+
+            update_data.update_all(cache, a.token)
 
     P, L, last, px, raw, rep, adj = compute(cache)
     u = pd.read_csv(sg.csvpath(cache, "universe"), dtype={"stock_id": str}).set_index("stock_id")
@@ -440,7 +602,10 @@ def main():
              f"（法定期限後才視為已知）；股價至 {lp.date()}")
     if lp.day < 11:
         fresh += "。<b>注意：訊號日早於 11 日，本期部分公司月營收尚未公布，這是預覽版</b>"
-    page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src)
+    R = regime_calc(adj, cache)
+    regime_log(R, out)
+    (out / "regime.html").write_text(regime_page(R), encoding="utf-8")
+    page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"])
     (out / "index.html").write_text(page, encoding="utf-8")
     ymk = pd.Timestamp(last).strftime("%Y-%m")
     is_preview = pd.Timestamp(last).day < 11  # 預覽版只更新首頁，不寫入歷史，也不佔用當月名額

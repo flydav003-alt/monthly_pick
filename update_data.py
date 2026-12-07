@@ -47,6 +47,11 @@ def bootstrap(src: Path, cache: Path):
     r = pd.read_csv(src / "month_revenue.csv", dtype={"stock_id": str})
     r = r[r["revenue_year"] >= int(KEEP_FROM_REV[:4])][["stock_id", "revenue_year", "revenue_month", "revenue"]]
     wr(cache, "month_revenue", r)
+    bf = src / "benchmark.csv"
+    if bf.exists():
+        b = pd.read_csv(bf)
+        b = b[(b["ticker"] == "^TWII") & (b["date"] >= KEEP_FROM_PRICE)]
+        wr(cache, "benchmark", b[["date", "close", "adj_close"]].round(4))
     u = pd.read_csv(src / "universe.csv", dtype={"stock_id": str})
     for c in ("industry", "market"):
         if c not in u.columns:
@@ -109,6 +114,22 @@ def update_prices(cache, u):
     wr(cache, "prices", pd.concat(parts, ignore_index=True).round({"close": 4, "adj_close": 4}))
 
 
+def update_benchmark(cache):
+    """加權指數 ^TWII（燈號用）。抓不到就保留舊資料。"""
+    p = cache / "benchmark.csv.gz"
+    old = pd.read_csv(p) if p.exists() else pd.DataFrame(columns=["date", "close", "adj_close"])
+    try:
+        df = yf_download("^TWII", KEEP_FROM_PRICE)
+    except Exception as e:  # noqa
+        print("  ^TWII 抓取失敗：", e)
+        df = None
+    if df is None or len(df) < 100:
+        print("  ^TWII 沿用舊資料")
+        return
+    df["date"] = df["date"].dt.strftime("%Y-%m-%d")
+    wr(cache, "benchmark", df[["date", "close", "adj_close"]].round(4))
+
+
 def update_revenue(cache, u, token, interval, today):
     r = rd(cache, "month_revenue")
     exp = (today - pd.DateOffset(months=1))
@@ -155,14 +176,18 @@ def update_financials(cache, u, token, interval, today):
             wr(cache, k, cur)
 
 
-def update_all(cache: Path, token: str, today=None, per_hour=0):
+def update_all(cache: Path, token: str, today=None, per_hour=0, light=False):
+    """light=True：只更新股價與加權指數（每週燈號用，不碰 FinMind，數分鐘即可）。"""
     today = pd.Timestamp(today or pd.Timestamp.now(tz="Asia/Taipei").date())
     interval = 3600.0 / (per_hour or (580 if token else 290))
-    u = update_info(cache, token, interval)
+    u = rd(cache, "universe") if light else update_info(cache, token, interval)
     update_prices(cache, u)
+    update_benchmark(cache)
     newest = pd.to_datetime(rd(cache, "prices")["date"]).max()
     if newest < today - pd.Timedelta(days=6):
         raise RuntimeError(f"股價最新只到 {newest.date()}，可能是 Yahoo 擋掉請求；為避免用舊資料選股，已中止")
+    if light:
+        return
     update_revenue(cache, u, token, interval, today)
     update_financials(cache, u, token, interval, today)
 
