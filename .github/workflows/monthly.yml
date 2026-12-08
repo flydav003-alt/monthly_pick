@@ -42,7 +42,7 @@ jobs:
             python monthly_pick.py --cache cache --out docs --token "$FINMIND_TOKEN" --weekly
           fi
       - name: Summary and notify
-        if: always()
+        if: success()
         env:
           GH_TOKEN: ${{ github.token }}
           TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -67,3 +67,14 @@ jobs:
           # 只有出了新的月報才提交 cache（避免每週都把 18MB 資料庫寫進版本歷史）
           if git status --porcelain docs/history | grep -q .; then git add -A cache; fi
           git diff --cached --quiet && echo "no changes" || (git commit -m "weekly update $(date +%Y-%m-%d)" && git push)
+      - name: Notify on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_APP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          FAIL_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python notify_mail.py --fail || true
+          gh issue create --title "Actions 執行失敗（$(date +%F)）" --body "燈號與模擬倉位這次沒有更新。執行紀錄：$FAIL_RUN_URL" || true
