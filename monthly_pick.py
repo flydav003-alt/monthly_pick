@@ -148,7 +148,7 @@ def flags(r, ind_count):
 
 
 # ───────────────────────── 歷史換股紀錄 ─────────────────────────
-def sim_history(P, adj, last, n_months=25):
+def sim_history(P, adj, last, n_months=120):
     """回測模擬：過去每月 11 日後的訊號日，用同一套規則 B 取前 3 名（未實際購買）。"""
     tot = sum(WEIGHTS.values())
     cur_m = pd.Timestamp(last).to_period("M")
