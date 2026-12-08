@@ -153,7 +153,7 @@ def prev_state(out: Path, today_date):
     return int(d["state"].iloc[-1]), d["date"].iloc[-1]
 
 
-def write_alert(out: Path, R, tips, top3=None, monthly=False):
+def write_alert(out: Path, R, tips, top3=None, monthly=False, events=None):
     """每次執行都產出 alert.md；若燈號改變或出了新月報，alert_changed.txt = 1（workflow 會據此開 Issue 通知）。"""
     ps, pd_ = R.get("prev_state"), R.get("prev_date")
     changed = ps is not None and ps != R["state"]
@@ -169,12 +169,22 @@ def write_alert(out: Path, R, tips, top3=None, monthly=False):
         title = f"燈號變化：{LAMP[ps].split('（')[0]} → {LAMP[R['state']].split('（')[0]}（{R['date'].date()}）"
     if tips:
         lines += ["", "### 我的持股提醒"] + [f"- {t}" for t in tips]
+    new_ev = False
+    if events:
+        key = ";".join(sorted(f"{k}|{t['sid']}|{(t['entry_date'] if k == '買進' else t['exit_date']).date()}" for k, t in events))
+        kf = out / "auto_alerted.txt"
+        new_ev = not (kf.exists() and kf.read_text(encoding="utf-8") == key)
+        kf.write_text(key, encoding="utf-8")
+        lines += ["", "### 策略模擬進出場（請於下一個交易日開盤依此下單）"] + [
+            f"- {k} {t['sid']} {t['name']} @ {t['entry_px'] if k == '買進' else t['exit_px']:,.2f}（{t['reason_in'] if k == '買進' else t['reason_out']}）" for k, t in events]
+        if new_ev:
+            title = title or "模擬進出場：" + "、".join(f"{k}{t['sid']}{t['name']}" for k, t in events)
     if monthly and top3 is not None:
         lines += ["", "### 本月前 3 名"] + [f"- {r.stock_id} {r.name}（{r.score:.0f}）" for r in top3.itertuples()]
         title = title or f"新月報出爐（{R['date'].date()}）：{LAMP[R['state']].split('（')[0]}"
     (out / "alert.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (out / "alert_title.txt").write_text(title or "", encoding="utf-8")
-    (out / "alert_changed.txt").write_text("1" if (changed or monthly) else "0", encoding="utf-8")
+    (out / "alert_changed.txt").write_text("1" if (changed or monthly or new_ev) else "0", encoding="utf-8")
     return changed
 
 
@@ -272,3 +282,146 @@ def equity_html(periods, adj, R):
             f'期間 {base.index[0].date()} ~ {base.index[-1].date()}，約 {yrs:.1f} 年，<b>多數為回測模擬</b>，且期間短，只能看相對表現，年化數字僅供參考。</div>')
     return (f'<div class="card" style="padding:12px 14px"><div class="cd" style="margin-bottom:4px"><b>淨值走勢</b>（起點 100）　'
             f'<span class="dot" style="background:#8a6d1f"></span>原版　<span class="dot" style="background:#1f6fa8"></span>加燈號　<span class="dot" style="background:#9a9384"></span>大盤</div>{svg}</div>{cards}{note}')
+
+
+# ───────────────────────── 4. 策略自動模擬倉位（燈號進出場） ─────────────────────────
+AUTO_START, AUTO_END = "<!--AUTO-->", "<!--/AUTO-->"
+HIST_START, HIST_END = "<!--HIST-->", "<!--/HIST-->"
+
+
+def auto_sim(sigs, raw, adj, hold, names):
+    """從頭重播一次「照策略＋燈號」的模擬交易（每次執行都重算，所以結果固定、不會因重跑而重複）。
+    規則：每個訊號日之後的『下一個交易日』起，採用該月前 3 名；燈號 > 0 才持有；
+         月報換股、燈號轉紅出場、燈號回場，都以『該日收盤價』成交（Actions 在收盤後執行，所以等於執行當下的價格）。"""
+    idx = raw.index
+    sigs = sorted(sigs, key=lambda x: x[0])
+    if not sigs:
+        return [], {}
+    sd = pd.DatetimeIndex([s[0] for s in sigs])
+    h = (hold.reindex(idx).ffill().fillna(1.0) > 0)
+    start = idx.searchsorted(sd[0], side="right")
+    openp, trades, cur_k, flat_since = {}, [], -1, None
+
+    def close(sid, t, reason):
+        o = openp.pop(sid)
+        px = raw[sid].iloc[t]
+        ret = adj[sid].iloc[t] / adj[sid].iloc[o["i"]] - 1 if sid in adj.columns else px / o["px"] - 1
+        o.update(exit_date=idx[t], exit_px=float(px), ret=float(ret), net=float((1 + ret) * (1 - SELL) / (1 + BUY) - 1), reason_out=reason, open=False)
+        trades.append(o)
+
+    for t in range(start, len(idx)):
+        k = int(sd.searchsorted(idx[t], side="left")) - 1
+        if k < 0:
+            continue
+        new_sig = k != cur_k
+        cur_k = k
+        picks = [sid for sid, _ in sigs[k][2] if sid in raw.columns and pd.notna(raw[sid].iloc[t])]
+        want = set(picks) if h.iloc[t] else set()
+        for sid in list(openp):
+            if sid not in want:
+                close(sid, t, "紅燈出場" if not h.iloc[t] else "月報換股")
+        for sid in picks:
+            if sid in want and sid not in openp:
+                openp[sid] = dict(sid=sid, name=names.get(sid, ""), sig=sigs[k][0], src=sigs[k][1], k=k, entry_date=idx[t], entry_px=float(raw[sid].iloc[t]),
+                                  i=t, reason_in="月報進場" if new_sig else "燈號回場", open=True)
+        if not openp and flat_since is None:
+            flat_since = idx[t]
+        elif openp:
+            flat_since = None
+    last = len(idx) - 1
+    for sid, o in list(openp.items()):
+        px = raw[sid].iloc[last]
+        ret = adj[sid].iloc[last] / adj[sid].iloc[o["i"]] - 1 if sid in adj.columns else px / o["px"] - 1
+        o2 = dict(o, exit_date=idx[last], exit_px=float(px), ret=float(ret), net=float((1 + ret) * (1 - SELL) / (1 + BUY) - 1), reason_out="持有中", open=True)
+        trades.append(o2)
+    now = dict(last=idx[last], flat_since=flat_since, light_on=bool(h.iloc[-1]), picks=[sid for sid, _ in sigs[-1][2]], sig=sigs[-1][0], n_open=len(openp))
+    return trades, now
+
+
+def auto_events(trades, last_date):
+    ev = []
+    for t in trades:
+        if t["entry_date"] == last_date:
+            ev.append(("買進", t))
+        if not t["open"] and t["exit_date"] == last_date:
+            ev.append(("賣出", t))
+    return ev
+
+
+def auto_now_html(trades, now, R, hold_days=None):
+    if not now:
+        return ""
+    op = sorted([t for t in trades if t["open"]], key=lambda x: x["sid"])
+    ev = auto_events(trades, now["last"])
+    evh = "".join(f'<li><b class="{"buy" if k == "買進" else "sell"}">{k}</b> {t["sid"]} {html.escape(str(t["name"]))} @ {t["entry_px"] if k == "買進" else t["exit_px"]:,.2f}（{t["reason_in"] if k == "買進" else t["reason_out"]}）</li>' for k, t in ev)
+    evh = (f'<div class="chg {"red" if R["state"] == 0 else "green"}"><b>{now["last"].date()} 模擬進出場</b>：請在<b>下一個交易日開盤</b>依此下單（若你要跟單）<ul style="margin:6px 0 0 18px">{evh}</ul></div>') if ev else ""
+    if op:
+        rows = "".join(f'<tr><td class="l"><b>{t["sid"]}</b> {html.escape(str(t["name"]))}</td><td>{t["entry_date"].strftime("%m/%d")}</td><td>{t["entry_px"]:,.2f}</td><td>{t["exit_px"]:,.2f}</td>'
+                       f'<td class="{_cls(t["net"])}"><b>{_p(t["net"])}</b></td><td class="l">{t["reason_in"]}</td></tr>' for t in op)
+        body = (f'<div class="tw"><table><tr><th class="l">模擬持有中</th><th>進場日</th><th>進場價</th><th>最新價</th><th>損益<br><small>扣估算成本</small></th><th class="l">進場原因</th></tr>{rows}</table></div>')
+        st = f'目前持有 {len(op)} 檔（依 {now["sig"].date()} 訊號名單）。'
+    else:
+        why = "燈號為紅燈（兩條趨勢線都跌破 120 日線），依規則空手。" if not now["light_on"] else "目前沒有符合進場條件的名單，等待下一次月報。"
+        since = f"自 {now['flat_since'].date()} 起空手。" if now.get("flat_since") is not None else ""
+        body = f'<div class="box"><b>目前模擬倉位：空手。</b>{why}{since}</div>'
+        st = ""
+    nxt = ('<div class="sub" style="margin-top:6px">運作方式：每次 Actions 執行（平日收盤後）都會檢查燈號；月報出爐後的<b>下一個交易日收盤價</b>模擬進場，燈號轉紅時以<b>當日收盤價</b>模擬出場，'
+           '燈號轉回黃／綠時以當日收盤價回場。這是<b>模擬</b>，不會真的下單；成交價為收盤價，實際下單請在隔天開盤，價格會有落差。</div>')
+    return f'{AUTO_START}<h2>策略模擬持倉（依燈號自動進出）</h2>{evh}{body}<div class="sub" style="margin-top:6px">{st}</div>{nxt}{AUTO_END}'
+
+
+def auto_detail_html(sigs, trades, names):
+    """依訊號月份分組：每月名單、燈號版實際進出場、空手月份。"""
+    if not sigs:
+        return ""
+    by = {}
+    for t in trades:
+        by.setdefault(t["k"], []).append(t)
+    sg = sorted(sigs, key=lambda x: x[0])
+    closed = [t for t in trades if not t["open"]]
+    wins = np.mean([t["net"] > 0 for t in closed]) if closed else np.nan
+    avg = np.mean([t["net"] for t in closed]) if closed else np.nan
+    days = np.mean([(t["exit_date"] - t["entry_date"]).days for t in closed]) if closed else np.nan
+    head = (f'<div class="picks stat3" style="grid-template-columns:repeat(3,1fr);margin-bottom:12px">'
+            f'<div class="card"><div class="cd">燈號版已結束交易</div><div class="sc" style="font-size:26px">{len(closed)} 筆</div><div class="cd">勝率 {"–" if pd.isna(wins) else f"{wins:.0%}"}</div></div>'
+            f'<div class="card"><div class="cd">平均每筆（扣估算成本）</div><div class="sc {_cls(avg)}" style="font-size:26px">{_p(avg)}</div><div class="cd">平均持有 {"–" if pd.isna(days) else f"{days:.0f}"} 天</div></div>'
+            f'<div class="card"><div class="cd">資料來源</div><div class="sc" style="font-size:26px">{sum(1 for t in closed if t["src"] == "實際記錄")} / {sum(1 for t in closed if t["src"] != "實際記錄")}</div><div class="cd">實際記錄 / 回測模擬 交易筆數</div></div></div>')
+    blocks = []
+    for k in range(len(sg) - 1, -1, -1):
+        d, src, picks = sg[k]
+        tr = sorted(by.get(k, []), key=lambda x: (x["entry_date"], x["sid"]))
+        tag = '<span class="tag s-a">實際記錄</span>' if src == "實際記錄" else '<span class="tag s-b">回測模擬・燈號版</span>'
+        nm = "、".join(f'{s} {names.get(s, "")}' for s, _ in picks)
+        pk_ids = {s for s, _ in picks}
+        carried = sorted({t["sid"] for t in trades if t["entry_date"] <= d and t["exit_date"] > d and t["sid"] in pk_ids})
+        cmsg = ("續抱自前月：" + "、".join(f'{s} {names.get(s, "")}' for s in carried)) if carried else ""
+        if tr:
+            rows = ""
+            for t in tr:
+                ex_ = (f'<td>{t["exit_date"].strftime("%m/%d")}</td><td>{t["exit_px"]:,.2f}</td>' if not t["open"] else f'<td>{t["exit_date"].strftime("%m/%d")}<br><small>持有中</small></td><td>{t["exit_px"]:,.2f}</td>')
+                rows += (f'<tr><td class="l">{t["sid"]} {html.escape(str(t["name"]))}</td><td>{t["entry_date"].strftime("%m/%d")}<br><small>{t["reason_in"]}</small></td><td>{t["entry_px"]:,.2f}</td>{ex_}'
+                         f'<td class="l"><small>{t["reason_out"]}</small></td><td class="{_cls(t["net"])}"><b>{_p(t["net"])}</b></td></tr>')
+            body = f'<div class="tw"><table><tr><th class="l">股票</th><th>進場</th><th>進場價</th><th>出場</th><th>出場價</th><th class="l">出場原因</th><th>報酬<br><small>扣成本</small></th></tr>{rows}</table></div>'
+            avgm = np.mean([t["net"] for t in tr])
+            sumry = f'<span class="pr {_cls(avgm)}">本組平均 {_p(avgm)}</span>'
+        else:
+            body = '<div class="sub" style="padding:4px 2px">' + ("本月沒有新的進場（名單與上月相同）。" if carried else "本月空手：燈號紅燈，沒有進場。") + "</div>"
+            sumry = ""
+        blocks.append(f'<div class="period"><div class="ph"><span><b>{d.strftime("%Y-%m-%d")}</b> 訊號 · {tag}</span><span>{sumry}</span></div><div class="sub" style="margin-bottom:6px">名單：{html.escape(nm)}{"　｜　" + html.escape(cmsg) if cmsg else ""}</div>{body}</div>')
+    keep = 3
+    top = "".join(blocks[:keep])
+    rest = (f'<details class="fold"><summary>展開更早的 {len(blocks)-keep} 個月</summary>' + "".join(blocks[keep:]) + "</details>") if len(blocks) > keep else ""
+    note = ('<div class="sub" style="margin-top:8px">燈號版 = 照規則 B 名單，且只在燈號為黃／綠燈時持有：紅燈那天收盤出場、轉回黃／綠燈那天收盤回場。報酬以還原權息價計、已扣估算手續費與證交稅。'
+            '「回測模擬」不是你實際買的；不看燈號、每月都進場的版本在下方摺疊區。</div>')
+    return head + top + rest + note
+
+
+def block_patch(index_f: Path, start: str, end: str, block: str):
+    if not index_f.exists():
+        return False
+    t = index_f.read_text(encoding="utf-8")
+    i, j = t.find(start), t.find(end)
+    if i < 0 or j < 0:
+        return False
+    index_f.write_text(t[:i] + block + t[j + len(end):], encoding="utf-8")
+    return True
