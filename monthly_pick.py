@@ -269,6 +269,11 @@ td:first-child,th:first-child,td.l,th.l{text-align:left}.buy{color:#b03a2e;font-
 .pr{font-weight:800;font-size:15px;margin-left:8px}.tag{display:inline-block;font-size:11.5px;border-radius:10px;padding:1px 9px;margin-left:6px}.s-a{background:#f3e3b8;color:#6b4e0a}.s-b{background:#ebe7dd;color:#6b6558}.s-o{background:#e3eef8;color:#1f5fa8}
 details.fold{margin-top:10px}details.fold summary{cursor:pointer;color:#8a6d1f;font-weight:700;padding:8px 2px}
 .tw{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:10px;margin:0}
+.hero{background:#fffdf8;border:1px solid #e8dfcb;border-left:8px solid #c9a96b;border-radius:16px;padding:16px 22px;margin:18px 0 4px;box-shadow:0 1px 4px rgba(120,100,50,.1)}
+.hero.green{border-left-color:#2e7d32}.hero.yellow{border-left-color:#d9a21b}.hero.red{border-left-color:#c0392b}
+.hk{font-size:12px;color:#9a7f3d;font-weight:700;letter-spacing:1px}.ht{font-size:28px;font-weight:800;margin:2px 0}.hs{font-size:14.5px;color:#4a463c}
+.hr{margin-top:8px}.hb{display:inline-block;background:#f4ecda;border:1px solid #e3d6b8;border-radius:20px;padding:2px 12px;font-size:12.5px;margin:0 6px 4px 0;color:#6b5a30}.hb.bad{background:#fdecea;border-color:#f0b9b2;color:#8c2a20}.hb.mid{background:#fdf0e4;border-color:#efd2b0;color:#8a4b14}
+ul.arch{list-style:none;margin:0;padding:0}ul.arch li{padding:5px 0;border-bottom:1px dashed #eadfc6}ul.arch a{color:#8a6d1f;text-decoration:none}
 .exit{color:#b8541a}.keep{color:#8a6d1f}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:middle}
 .h3{font-size:15px;margin:18px 0 8px;color:#6b5a30}.chg{background:#fdf0e4;border:1px solid #efd2b0;border-left:6px solid #d9a21b;border-radius:10px;padding:9px 14px;font-size:14px;margin-bottom:10px;color:#7a4a10}
@@ -484,7 +489,10 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
 {''.join(f'<div class="warn">⚠ {x}</div>' for x in fl)}</div>"""
 
 
-def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html=""):
+OUT_DIR = Path("docs")
+
+
+def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html=""):
     top3, nxt = L.head(3), L.iloc[3:10]
     ind_count = {}
     for _c in ("industry", "group"):
@@ -543,15 +551,19 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 <div class="sub">訊號日 {pd.Timestamp(last).date()} 收盤 ｜ 股票池 {universe_n} 檔 ｜ 規則 B：2×營收加速 + 現金流 + 估值便宜 + 動能</div></div>
 <div><span class="pill">月報：每月 11 日後第一個週六</span><span class="pill">燈號：每週六更新</span>{"<span class=pill style=background:#fdf0e4;color:#8a4b14>預覽：訊號日早於11日</span>" if pd.Timestamp(last).day < 11 else ""}<span class="pill">最多持有 3 檔等權</span><span class="pill">不設停損</span></div></div>
 
+{hero_html}
 <h2>趨勢燈號</h2>{reg_html}
 {red_note}
 <h2>本月該買什麼</h2><div class="picks">{cards}</div>
 <h2>換股指令</h2>{order}
 {auto_html}
+{mon_html}
 {hold_html}
 <h2>前 10 名候選與關鍵數據</h2>{table10}
 
 <h2>歷史換股紀錄</h2>{ex.HIST_START}{hist_html}{ex.HIST_END}
+
+<h2>過往月報</h2>{ex.archive_html(OUT_DIR)}
 
 <h2>這份報告怎麼讀</h2><div class="box"><ul>
 <li><b>綜合分</b>：四個因子各自在股票池中排 0~100 百分位，營收加速算 2 份，其餘各 1 份，加權平均。分數是相對排名，不是目標價。</li>
@@ -571,7 +583,7 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
     return html_
 
 
-def history_block(sigs_auto, raw, adj, R, names):
+def history_block(sigs_auto, raw, adj, R, names, since=None):
     """績效走勢 + 燈號版進出場明細 + 原始每期明細；同時回傳『策略模擬持倉』區塊與今日模擬進出場事件。"""
     periods = build_periods(sigs_auto, raw, adj)
     eq_html = ex.equity_html(periods, adj, R)
@@ -581,7 +593,9 @@ def history_block(sigs_auto, raw, adj, R, names):
     hist = ((f'<h3 class="h3">績效走勢</h3>{eq_html}' if eq_html else "")
             + f'<h3 class="h3">燈號進出場明細（照燈號操作的模擬結果）</h3>{detail}'
             + f'<details class="fold"><summary>參考：不看燈號、每月都進場的每期明細</summary>{old}</details>')
-    return hist, ex.auto_now_html(trades, now, R), ex.auto_events(trades, now["last"]) if now else []
+    mon = ex.monitor_calc(trades, adj, R, since)
+    X = dict(hero=ex.hero_html(R, now, trades, mon) if now else "", mon=ex.monitor_html(mon), mon_d=mon)
+    return hist, ex.auto_now_html(trades, now, R), (ex.auto_events(trades, now["last"]) if now else []), X
 
 
 def load_sim_sigs(out: Path):
@@ -611,6 +625,8 @@ def main():
     ap.add_argument("--weekly", action="store_true", help="每週模式：平常只更新燈號；每月 11 日後第一次執行才出完整月報")
     a = ap.parse_args()
     cache, out = Path(a.cache), Path(a.out)
+    global OUT_DIR
+    OUT_DIR = out
     (out / "history").mkdir(parents=True, exist_ok=True)
 
     today = pd.Timestamp.now(tz="Asia/Taipei")
@@ -620,7 +636,7 @@ def main():
         import update_data
 
         rec_mode = today.day >= 11 and not (out / "history" / f"{ym}.html").exists()  # 本月月報還沒出 → 這次出完整月報
-        need = (REG_START, ex.HOLD_START, ex.AUTO_START, ex.HIST_START)
+        need = (REG_START, ex.HOLD_START, ex.AUTO_START, ex.HIST_START, ex.HERO_START, ex.MON_START, ex.ARCH_START)
         has_marker = idx_f.exists() and all(m in idx_f.read_text(encoding="utf-8") for m in need) and (out / "sim_sigs.json").exists()
         if not a.no_fetch:
             update_data.update_all(cache, a.token, light=not rec_mode)
@@ -634,13 +650,16 @@ def main():
             act_l = load_act_sigs(out / "picks_history.csv")
             fa = min([x[0] for x in act_l], default=None)
             sigs_l = sorted([x for x in (load_sim_sigs(out) or []) if fa is None or x[0] < fa] + act_l, key=lambda x: x[0])
-            hist_l, auto_l, ev = history_block(sigs_l, raw_l, adj_l, R, names_l)
+            hist_l, auto_l, ev, X = history_block(sigs_l, raw_l, adj_l, R, names_l, since=fa)
             ex.block_patch(idx_f, ex.HIST_START, ex.HIST_END, f"{ex.HIST_START}{hist_l}{ex.HIST_END}")
+            ex.block_patch(idx_f, ex.HERO_START, ex.HERO_END, X["hero"])
+            ex.block_patch(idx_f, ex.MON_START, ex.MON_END, X["mon"])
+            ex.block_patch(idx_f, ex.ARCH_START, ex.ARCH_END, ex.archive_html(out))
             ex.block_patch(idx_f, ex.AUTO_START, ex.AUTO_END, auto_l)
             hd = ex.load_holdings(Path(a.holdings))
             ex.holdings_patch(idx_f, ex.holdings_html(hd, raw_l, names_l, out, R["state"]))
             tips = ex.holdings_calc(hd, raw_l, names_l, out, R["state"])[2]
-            ex.write_alert(out, R, tips, events=ev)
+            ex.write_alert(out, R, tips, events=ev, mon=X["mon_d"])
             print(f"燈號更新：{R['date'].date()} {REG_META[R['state']][1]} 股池 {R['pool_gap']:+.1%} 大盤 {R['tw_gap']:+.1%}；今日模擬進出場 {len(ev)} 筆")
             return 0
         print("本次出完整月報" if rec_mode else "首頁尚無燈號區塊，改出完整頁（預覽）")
@@ -700,7 +719,7 @@ def main():
     cur_sig = [] if is_preview else [(lp0, "實際記錄", [(r.stock_id, float(r.score)) for r in L.head(3).itertuples()])]
     sigs_auto = sorted([x for x in sigs if x[0] != lp0] + cur_sig, key=lambda x: x[0])
     (out / "sim_sigs.json").write_text(json.dumps([[str(d.date()), src, [[a_, float(b_)] for a_, b_ in pk]] for d, src, pk in sim], ensure_ascii=False), encoding="utf-8")
-    hist_html, auto_html, ev = history_block(sigs_auto, raw, adj, R, names)
+    hist_html, auto_html, ev, X = history_block(sigs_auto, raw, adj, R, names, since=first_act if first_act is not None else (lp0 if cur_sig else None))
     hd = ex.load_holdings(Path(a.holdings))
 
     from update_data import expected_quarter
@@ -715,12 +734,13 @@ def main():
     (out / "regime.html").write_text(regime_page(R), encoding="utf-8")
     L.drop(columns=["rev_yoy_series", "px_series"]).head(30)[["rank", "stock_id", "name", "score", "close", "yoy_3m", "gm_ttm", "cfo_ni", "pe", "mom", "val20"]].to_csv(out / "latest_top30.csv", index=False, encoding="utf-8-sig")
     hold_html = ex.holdings_html(hd, raw, names, out, R["state"])
-    page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"], hold_html, auto_html)
+    page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"], hold_html, auto_html, X["hero"], X["mon"])
     (out / "index.html").write_text(page, encoding="utf-8")
     ymk = pd.Timestamp(last).strftime("%Y-%m")
     if not is_preview:
         (out / "history" / f"{ymk}.html").write_text(page, encoding="utf-8")
 
+    ex.block_patch(out / "index.html", ex.ARCH_START, ex.ARCH_END, ex.archive_html(out))
     new = L.head(3)[["stock_id", "name", "close", "score"]].copy()
     new.insert(0, "rank", [1, 2, 3])
     new.insert(0, "date", str(pd.Timestamp(last).date()))
@@ -730,7 +750,7 @@ def main():
         pd.concat([old, new], ignore_index=True).to_csv(hist_f, index=False, encoding="utf-8-sig")
     L.drop(columns=["rev_yoy_series", "px_series"]).head(30)[["rank", "stock_id", "name", "score", "close", "yoy_3m", "gm_ttm", "cfo_ni", "pe", "mom", "val20"]].to_csv(out / "latest_top30.csv", index=False, encoding="utf-8-sig")
     tips = ex.holdings_calc(hd, raw, names, out, R["state"])[2]
-    ex.write_alert(out, R, tips, L.head(3), monthly=not is_preview, events=ev)
+    ex.write_alert(out, R, tips, L.head(3), monthly=not is_preview, events=ev, mon=X["mon_d"])
     print(f"完成：{out/'index.html'}")
     print(L.head(10)[["rank", "stock_id", "name", "score", "close"]].round(1).to_string(index=False))
     return 0

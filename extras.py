@@ -153,7 +153,7 @@ def prev_state(out: Path, today_date):
     return int(d["state"].iloc[-1]), d["date"].iloc[-1]
 
 
-def write_alert(out: Path, R, tips, top3=None, monthly=False, events=None):
+def write_alert(out: Path, R, tips, top3=None, monthly=False, events=None, mon=None):
     """每次執行都產出 alert.md；若燈號改變或出了新月報，alert_changed.txt = 1（workflow 會據此開 Issue 通知）。"""
     ps, pd_ = R.get("prev_state"), R.get("prev_date")
     changed = ps is not None and ps != R["state"]
@@ -179,12 +179,35 @@ def write_alert(out: Path, R, tips, top3=None, monthly=False, events=None):
             f"- {k} {t['sid']} {t['name']} @ {t['entry_px'] if k == '買進' else t['exit_px']:,.2f}（{t['reason_in'] if k == '買進' else t['reason_out']}）" for k, t in events]
         if new_ev:
             title = title or "模擬進出場：" + "、".join(f"{k}{t['sid']}{t['name']}" for k, t in events)
+    mon_new = False
+    if mon and mon.get("level") is not None:
+        mf = out / "mon_level.txt"
+        old = int(mf.read_text(encoding="utf-8") or 0) if mf.exists() else 0
+        mon_new = mon["level"] > old
+        mf.write_text(str(mon["level"]), encoding="utf-8")
+        if mon["level"] >= 1:
+            lines += ["", f"### 實盤追蹤：{mon['label']}"] + [f"- {n}：{v}（{r}）" for n, v, r, l in mon.get("checks", []) if l >= 1]
+            if mon_new:
+                title = title or f"實盤追蹤：{mon['label']}"
+    sdays = stale_days(R["date"])
+    if sdays > 4:
+        lines += ["", f"### ⚠ 資料過期：價格資料只到 {R['date'].date()}，已 {sdays} 天未更新，請檢查 Actions。"]
     if monthly and top3 is not None:
         lines += ["", "### 本月前 3 名"] + [f"- {r.stock_id} {r.name}（{r.score:.0f}）" for r in top3.itertuples()]
         title = title or f"新月報出爐（{R['date'].date()}）：{LAMP[R['state']].split('（')[0]}"
     (out / "alert.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (out / "alert_title.txt").write_text(title or "", encoding="utf-8")
-    (out / "alert_changed.txt").write_text("1" if (changed or monthly or new_ev) else "0", encoding="utf-8")
+    flag = changed or monthly or new_ev or mon_new
+    (out / "alert_changed.txt").write_text("1" if flag else "0", encoding="utf-8")
+    import json as _j
+    nm = lambda s: LAMP[s].split("（")[0]
+    (out / "alert.json").write_text(_j.dumps(dict(
+        title=title or "", date=str(R["date"].date()), state=R["state"], state_name=LAMP[R["state"]], pool_gap=R["pool_gap"], tw_gap=R["tw_gap"],
+        changed=bool(changed), prev_name=nm(ps) if ps is not None else "", tips=list(tips or []),
+        events=[dict(kind=k, sid=t["sid"], name=t["name"], px=(t["entry_px"] if k == "買進" else t["exit_px"]), why=(t["reason_in"] if k == "買進" else t["reason_out"])) for k, t in (events or [])],
+        top3=[dict(sid=r.stock_id, name=r.name, score=float(r.score)) for r in top3.itertuples()] if (monthly and top3 is not None) else [],
+        monitor=dict(level=(mon or {}).get("level", 0), label=(mon or {}).get("label", ""), checks=[dict(n=n, v=v, rule=r, l=l) for n, v, r, l in (mon or {}).get("checks", [])]),
+        stale_days=sdays), ensure_ascii=False), encoding="utf-8")
     return changed
 
 
@@ -425,3 +448,149 @@ def block_patch(index_f: Path, start: str, end: str, block: str):
         return False
     index_f.write_text(t[:i] + block + t[j + len(end):], encoding="utf-8")
     return True
+
+
+# ───────────────────────── 5. 今日一句話 / 過往月報目錄 / 實盤追蹤 ─────────────────────────
+HERO_START, HERO_END = "<!--HERO-->", "<!--/HERO-->"
+MON_START, MON_END = "<!--MON-->", "<!--/MON-->"
+ARCH_START, ARCH_END = "<!--ARCH-->", "<!--/ARCH-->"
+BT_MDD = -0.45  # 回測加燈號後的最大回落
+
+
+def today_taipei():
+    return pd.Timestamp.now(tz="Asia/Taipei").tz_localize(None).normalize()
+
+
+def stale_days(last):
+    return int((today_taipei() - pd.Timestamp(last).normalize()).days)
+
+
+def next_month_run(last):
+    d = pd.Timestamp(last)
+    t = pd.Timestamp(d.year, d.month, 11)
+    return t if d.day < 11 else (t + pd.offsets.MonthBegin(1)).replace(day=11)
+
+
+def hero_html(R, now, trades, mon):
+    cls = {2: "green", 1: "yellow", 0: "red"}[R["state"]]
+    ev = auto_events(trades, now["last"]) if now else []
+    op = [t for t in trades if t["open"]]
+    if ev:
+        acts = "；".join(f'{k} {t["sid"]} {t["name"]} @ {t["entry_px"] if k == "買進" else t["exit_px"]:,.2f}（{t["reason_in"] if k == "買進" else t["reason_out"]}）' for k, t in ev)
+        big, sub = "今日有動作", f"{acts}。若要跟單，請於<b>下一個交易日開盤</b>下單。"
+    elif op:
+        big = f"持有 {len(op)} 檔，今日無動作"
+        sub = "、".join(f'{t["sid"]} {t["name"]}（{t["net"]*100:+.1f}%）' for t in op) + f"。下次月報約 {next_month_run(now['last']).strftime('%m/%d')}。"
+    elif R["state"] == 0:
+        big, sub = "空手觀望", f"燈號紅燈：股池與大盤都在 120 日線下。等任一條站回 120 日線才進場；下次月報約 {next_month_run(now['last']).strftime('%m/%d')}。"
+    else:
+        big, sub = "空手，等待月報名單", f"燈號為{ {2:'綠燈',1:'黃燈'}[R['state']] }，可進場；下次月報約 {next_month_run(now['last']).strftime('%m/%d')} 出爐後依名單模擬進場。"
+    warn = ""
+    sd = stale_days(R["date"])
+    if sd > 4:
+        warn += f'<span class="hb bad">⚠ 資料更新至 {R["date"].date()}，已 {sd} 天未更新，請檢查 Actions</span>'
+    if mon and mon.get("level", 0) >= 1:
+        warn += f'<span class="hb {"bad" if mon["level"] >= 2 else "mid"}">實盤追蹤：{mon["label"]}</span>'
+    lamp = {"green": "🟢 綠燈", "yellow": "🟡 黃燈", "red": "🔴 紅燈"}[cls]
+    return (f'{HERO_START}<div class="hero {cls}"><div class="hk">今日一句話 · 資料至 {R["date"].date()} 收盤</div>'
+            f'<div class="ht">{big}</div><div class="hs">{sub}</div><div class="hr"><span class="hb">{lamp}</span>{warn}</div></div>{HERO_END}')
+
+
+def archive_html(out: Path):
+    hdir = out / "history"
+    files = sorted(hdir.glob("20??-??.html"), reverse=True) if hdir.exists() else []
+    ph = out / "picks_history.csv"
+    tops = {}
+    if ph.exists():
+        h = pd.read_csv(ph, dtype={"stock_id": str})
+        for d, g in h.groupby("date"):
+            tops[str(d)[:7]] = "、".join(f"{r.stock_id} {r.name}" for r in g.sort_values("rank").itertuples())
+    if not files:
+        body = '<div class="sub">尚無已存檔的月報。每月 11 日出爐後會自動加入這裡。</div>'
+    else:
+        body = "".join(f'<li><a href="history/{f.name}"><b>{f.stem}</b></a>　<span class="sub">{html.escape(tops.get(f.stem, ""))}</span></li>' for f in files)
+        body = f'<ul class="arch">{body}</ul>'
+    return f'{ARCH_START}<div class="box">{body}</div>{ARCH_END}'
+
+
+def port_returns(trades, adj):
+    """模擬倉位的逐日報酬（每檔 1/3 資金、空檔放現金），含估算成本。"""
+    idx = adj.index
+    r = pd.Series(0.0, index=idx)
+    for t in trades:
+        if t["sid"] not in adj.columns:
+            continue
+        a, b = idx.get_loc(t["entry_date"]), idx.get_loc(t["exit_date"])
+        if b > a:
+            r.iloc[a + 1:b + 1] += (adj[t["sid"]].iloc[a + 1:b + 1] / adj[t["sid"]].iloc[a:b].values - 1).values / 3
+        r.iloc[a] -= BUY / 3
+        if not t["open"]:
+            r.iloc[b] -= SELL / 3
+    return r
+
+
+def monitor_calc(trades, adj, R, since):
+    if since is None:
+        return dict(level=0, label="尚無實盤紀錄", since=None)
+    r = port_returns(trades, adj)
+    r = r[r.index > pd.Timestamp(since)]
+    if len(r) < 5:
+        return dict(level=0, label="累積中", since=since, n=len(r))
+    eq = (1 + r).cumprod()
+    pool = R["pool"].reindex(r.index).ffill()
+    pool = pool / pool.iloc[0]
+    n = len(r)
+    win = min(126, n)
+    sp = (eq.iloc[-1] / eq.iloc[-win] if win < n else eq.iloc[-1]) - 1
+    pp = (pool.iloc[-1] / pool.iloc[-win] if win < n else pool.iloc[-1]) - 1
+    gap = sp - pp
+    mdd = float((eq / eq.cummax() - 1).min())
+    closed = [t for t in trades if not t["open"] and t["src"] == "實際記錄"][-12:]
+    wr = np.mean([t["net"] > 0 for t in closed]) if len(closed) >= 8 else None
+    m = r.resample("ME").apply(lambda x: (1 + x).prod() - 1)
+    streak = 0
+    for v in m.values[::-1]:
+        if v < 0:
+            streak += 1
+        else:
+            break
+    if len(m) < 3:
+        streak = 0
+    checks = []
+
+    def lvl(v, a, b, lowbad=True):
+        return 2 if (v < b if lowbad else v > b) else (1 if (v < a if lowbad else v > a) else 0)
+
+    if n >= 100:
+        checks.append(("近 6 個月相對股池", f"{gap*100:+.1f} 個百分點", "落後 15 點注意、30 點警示", lvl(gap, -0.15, -0.30)))
+    checks.append(("自高點最大回落", f"{mdd*100:.1f}%", "−36% 注意、−45%（回測極值）警示", lvl(mdd, -0.36, -0.45)))
+    if wr is not None:
+        checks.append(("近 12 筆勝率", f"{wr:.0%}", "<40% 注意、<30% 警示（回測約 63%）", lvl(wr, 0.40, 0.30)))
+    if len(m) >= 3:
+        checks.append(("連續虧損月數", f"{streak} 個月", "3 個月注意、5 個月警示", lvl(streak, 2, 4, lowbad=False)))
+    level = max([c[3] for c in checks], default=0)
+    label = ["正常", "注意：實盤表現開始偏離回測", "警示：實盤明顯偏離回測，請重新檢視策略與部位"][level]
+    return dict(level=level, label=label, since=since, n=n, eq=eq, pool=pool, cum=float(eq.iloc[-1] - 1), pcum=float(pool.iloc[-1] - 1), mdd=mdd, checks=checks)
+
+
+def monitor_html(mon):
+    if mon.get("since") is None:
+        body = ('<div class="box">尚無實盤紀錄。第一次出月報（每月 11 日後）之後，這裡會開始追蹤<b>從那天起</b>的模擬倉位績效，並與回測預期比對：'
+                '是否落後股池、回撤是否逼近回測極值（−45%）、近 12 筆勝率、連續虧損月數。回測期間的模擬紀錄不計入，因為那是選策略時已看過的資料。</div>')
+        return f"{MON_START}<h2>實盤追蹤（是否偏離回測）</h2>{body}{MON_END}"
+    if "eq" not in mon:
+        return f'{MON_START}<h2>實盤追蹤（是否偏離回測）</h2><div class="box">自 {pd.Timestamp(mon["since"]).date()} 起累積中（資料還不到 5 個交易日）。</div>{MON_END}'
+    col = {0: "green", 1: "yellow", 2: "red"}[mon["level"]]
+    rows = "".join(f'<tr><td class="l">{n}</td><td><b>{v}</b></td><td class="l"><small>{rule}</small></td><td>{["✅ 正常", "⚠ 注意", "🚨 警示"][l]}</td></tr>' for n, v, rule, l in mon["checks"])
+    w, h = 340, 120
+    eq, pool = mon["eq"], mon["pool"]
+    lo, hi = min(eq.min(), pool.min()) * 0.98, max(eq.max(), pool.max()) * 1.02
+    X = lambda i: 4 + i / max(len(eq) - 1, 1) * (w - 8)
+    Y = lambda v: h - 14 - (v - lo) / ((hi - lo) or 1) * (h - 24)
+    pl = lambda s, c, d="": f'<polyline fill="none" stroke="{c}" stroke-width="2" {d} points="' + " ".join(f"{X(i):.1f},{Y(v):.1f}" for i, v in enumerate(s.values)) + '"/>'
+    svg = (f'<svg viewBox="0 0 {w} {h}" width="100%" style="display:block;margin-top:6px;max-width:520px">{pl(pool, "#9a9384", DASH)}{pl(eq, "#1f6fa8")}'
+           f'<text x="4" y="{h-2}" font-size="10" fill="#a89f88">{eq.index[0].strftime("%Y/%m/%d")}</text><text x="{w-4}" y="{h-2}" font-size="10" fill="#a89f88" text-anchor="end">{eq.index[-1].strftime("%Y/%m/%d")}</text></svg>')
+    return (f'{MON_START}<h2>實盤追蹤（是否偏離回測）</h2><div class="chg {col}"><b>{mon["label"]}</b>　自 {pd.Timestamp(mon["since"]).date()} 起 {mon["n"]} 個交易日：策略 <b class="{_cls(mon["cum"])}">{mon["cum"]*100:+.1f}%</b>，同期股池 {mon["pcum"]*100:+.1f}%。</div>'
+            f'<div class="tw"><table><tr><th class="l">檢查項目</th><th>目前</th><th class="l">門檻</th><th>狀態</th></tr>{rows}</table></div>'
+            f'<div class="card" style="margin-top:10px;padding:10px 14px"><div class="cd"><span class="dot" style="background:#1f6fa8"></span>策略模擬淨值　<span class="dot" style="background:#9a9384"></span>股池等權（同期）</div>{svg}</div>'
+            f'<div class="sub" style="margin-top:6px">回測參考：加燈號年化約 66%（事後挑選，合理預期 25~35%）、最大回落約 −45%。這是模擬倉位（收盤價成交、已扣估算成本），不是你的真實帳戶；時間越短，數字越不可靠。</div>{MON_END}')
