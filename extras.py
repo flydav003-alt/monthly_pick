@@ -410,27 +410,36 @@ def auto_detail_html(sigs, trades, names):
             f'<div class="card"><div class="cd">平均每筆（扣估算成本）</div><div class="sc {_cls(avg)}" style="font-size:26px">{_p(avg)}</div><div class="cd">平均持有 {"–" if pd.isna(days) else f"{days:.0f}"} 天</div></div>'
             f'<div class="card"><div class="cd">資料來源</div><div class="sc" style="font-size:26px">{sum(1 for t in closed if t["src"] == "實際記錄")} / {sum(1 for t in closed if t["src"] != "實際記錄")}</div><div class="cd">實際記錄 / 回測模擬 交易筆數</div></div></div>')
     blocks = []
+    INF = pd.Timestamp("2100-01-01")
     for k in range(len(sg) - 1, -1, -1):
         d, src, picks = sg[k]
-        tr = sorted(by.get(k, []), key=lambda x: (x["entry_date"], x["sid"]))
+        wend = sg[k + 1][0] if k + 1 < len(sg) else INF   # 本月視窗：(訊號日, 下次訊號日]
         tag = '<span class="tag s-a">實際記錄</span>' if src == "實際記錄" else '<span class="tag s-b">回測模擬・燈號版</span>'
         nm = "、".join(f'{s} {names.get(s, "")}' for s, _ in picks)
-        pk_ids = {s for s, _ in picks}
-        carried = sorted({t["sid"] for t in trades if t["entry_date"] <= d and t["exit_date"] > d and t["sid"] in pk_ids})
-        cmsg = ("續抱自前月：" + "、".join(f'{s} {names.get(s, "")}' for s in carried)) if carried else ""
+        tr = sorted([t for t in trades if t["entry_date"] <= wend and t["exit_date"] > d], key=lambda x: (x["entry_date"] > d, x["entry_date"], x["sid"]))
         if tr:
-            rows = ""
+            rows, ex_net = "", []
             for t in tr:
-                ex_ = (f'<td>{t["exit_date"].strftime("%m/%d")}</td><td>{t["exit_px"]:,.2f}</td>' if not t["open"] else f'<td>{t["exit_date"].strftime("%m/%d")}<br><small>持有中</small></td><td>{t["exit_px"]:,.2f}</td>')
-                rows += (f'<tr><td class="l">{t["sid"]} {html.escape(str(t["name"]))}</td><td>{t["entry_date"].strftime("%m/%d")}<br><small>{t["reason_in"]}</small></td><td>{t["entry_px"]:,.2f}</td>{ex_}'
-                         f'<td class="l"><small>{t["reason_out"]}</small></td><td class="{_cls(t["net"])}"><b>{_p(t["net"])}</b></td></tr>')
-            body = f'<div class="tw"><table><tr><th class="l">股票</th><th>進場</th><th>進場價</th><th>出場</th><th>出場價</th><th class="l">出場原因</th><th>報酬<br><small>扣成本</small></th></tr>{rows}</table></div>'
-            avgm = np.mean([t["net"] for t in tr])
-            sumry = f'<span class="pr {_cls(avgm)}">本組平均 {_p(avgm)}</span>'
+                carried = t["entry_date"] <= d
+                ent = (f'<span style="color:#8a8473">續抱</span><br><small>{t["entry_date"].strftime("%m/%d")} @ {t["entry_px"]:,.2f}</small>' if carried
+                       else f'{t["entry_date"].strftime("%m/%d")} @ {t["entry_px"]:,.2f}<br><small>{t["reason_in"]}</small>')
+                if t["open"]:
+                    out_ = f'<span style="color:#1f5fa8">持有中</span><br><small>{t["exit_date"].strftime("%m/%d")} @ {t["exit_px"]:,.2f}</small>'
+                    res = f'<td class="{_cls(t["net"])}"><b>{_p(t["net"])}</b><br><small>至今</small></td>'
+                    ex_net.append(t["net"])
+                elif t["exit_date"] <= wend:
+                    out_ = f'{t["exit_date"].strftime("%m/%d")} @ {t["exit_px"]:,.2f}<br><small>{t["reason_out"]}</small>'
+                    res = f'<td class="{_cls(t["net"])}"><b>{_p(t["net"])}</b><br><small>整筆</small></td>'
+                    ex_net.append(t["net"])
+                else:
+                    out_, res = '<span style="color:#8a8473">續抱至下個月</span>', '<td>–</td>'
+                rows += f'<tr><td class="l">{t["sid"]} {html.escape(str(t["name"]))}</td><td>{ent}</td><td>{out_}</td>{res}</tr>'
+            body = f'<div class="tw"><table><tr><th class="l">股票</th><th>進場</th><th>出場</th><th>損益<br><small>整筆・扣成本</small></th></tr>{rows}</table></div>'
+            sumry = f'<span class="pr {_cls(np.mean(ex_net))}">本期結束 {len(ex_net)} 筆平均 {_p(np.mean(ex_net))}</span>' if ex_net else ""
         else:
-            body = '<div class="sub" style="padding:4px 2px">' + ("本月沒有新的進場（名單與上月相同）。" if carried else "本月空手：燈號紅燈，沒有進場。") + "</div>"
+            body = '<div class="sub" style="padding:4px 2px">本月空手：燈號紅燈，沒有持股。</div>'
             sumry = ""
-        blocks.append(f'<div class="period"><div class="ph"><span><b>{d.strftime("%Y-%m-%d")}</b> 訊號 · {tag}</span><span>{sumry}</span></div><div class="sub" style="margin-bottom:6px">名單：{html.escape(nm)}{"　｜　" + html.escape(cmsg) if cmsg else ""}</div>{body}</div>')
+        blocks.append(f'<div class="period"><div class="ph"><span><b>{d.strftime("%Y-%m-%d")}</b> 訊號 · {tag}</span><span>{sumry}</span></div><div class="sub" style="margin-bottom:6px">本月名單：{html.escape(nm)}</div>{body}</div>')
     keep = 3
     top = "".join(blocks[:keep])
     rest = (f'<details class="fold"><summary>展開更早的 {len(blocks)-keep} 個月</summary>' + "".join(blocks[keep:]) + "</details>") if len(blocks) > keep else ""
