@@ -14,7 +14,7 @@ from pathlib import Path
 user, pw = os.environ.get("MAIL_USER", ""), os.environ.get("MAIL_APP_PASSWORD", "")
 if not user or not pw:
     print("未設定 MAIL_USER / MAIL_APP_PASSWORD，略過寄信")
-    sys.exit(1 if "--test" in sys.argv else 0)
+    sys.exit(0)
 repo = os.environ.get("GITHUB_REPOSITORY", "")
 site = ""
 if "/" in repo:
@@ -72,14 +72,8 @@ def build_alert():
     return subj, "\n".join(pl), "".join(parts)
 
 
-def build_test():
-    t = ("<div style='background:#e6f2e3;border-left:8px solid #2e7d32;border-radius:12px;padding:14px 18px'><b>測試信：Email 通知設定成功 ✅</b>"
-         "<div style='margin-top:4px'>收到這封信代表 MAIL_USER / MAIL_APP_PASSWORD / MAIL_TO 都正確。之後燈號變化、新月報、模擬進出場、實盤偏離與 Actions 失敗時，會寄信到這個信箱。</div></div>")
-    return "[選股月報] 測試信：Email 通知設定成功", "測試信：Email 通知設定成功。之後燈號變化、新月報、模擬進出場、實盤偏離與 Actions 失敗時，會寄信到這個信箱。", t
-
-
 try:
-    subj, plain, body = build_test() if "--test" in sys.argv else build_fail() if "--fail" in sys.argv else build_alert()
+    subj, plain, body = build_fail() if "--fail" in sys.argv else build_alert()
 except Exception as e:  # noqa
     print("組信失敗：", e)
     sys.exit(0)
@@ -99,5 +93,3 @@ try:
     print("已寄出：", subj)
 except Exception as e:  # noqa
     print("寄信失敗（可忽略，其他通知不受影響）：", e)
-    if "--test" in sys.argv:
-        sys.exit(1)
