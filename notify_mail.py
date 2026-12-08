@@ -46,6 +46,9 @@ def build_alert():
     if d["changed"]:
         hero += f'<div style="margin-top:6px;font-weight:700">⚠ 燈號變化：{html.escape(d["prev_name"])} → {nm}</div>'
         pl.append(f"燈號變化：{d['prev_name']} → {nm}")
+    if d.get("pending"):
+        hero += f'<div style="margin-top:6px;font-weight:700">⏳ 進場確認中（第 {d["pending"]}/{d.get("confirm", 2)} 天）：確認完成前仍空手</div>'
+        pl.append(f"進場確認中（第 {d['pending']}/{d.get('confirm', 2)} 天），仍空手")
     hero += "</div>"
     parts.append(hero)
     if d["events"]:
@@ -54,7 +57,7 @@ def build_alert():
         pl += [f"{e['kind']} {e['sid']} {e['name']} @ {e['px']:,.2f}（{e['why']}）" for e in d["events"]]
     if d["top3"]:
         li = "".join(f'<li>{t["sid"]} {html.escape(t["name"])}　<span style="color:#7a7467">分數 {t["score"]:.0f}</span></li>' for t in d["top3"])
-        parts.append(card("本月前 3 名", f'<ol style="margin:4px 0 0 18px;padding:0">{li}</ol>' + ('<div style="color:#8c2a20;margin-top:6px">目前紅燈：名單僅供觀察，不進場。</div>' if d["state"] == 0 else "")))
+        parts.append(card("本月前 3 名", f'<ol style="margin:4px 0 0 18px;padding:0">{li}</ol>' + ('<div style="color:#8c2a20;margin-top:6px">目前紅燈或進場確認期：名單僅供觀察，不進場。</div>' if (d["state"] == 0 or d.get("pending")) else "")))
         pl += ["本月前 3 名：" + "、".join(f"{t['sid']} {t['name']}" for t in d["top3"])]
     if d["tips"]:
         parts.append(card("我的持股提醒", "<ul style='margin:4px 0 0 18px;padding:0'>" + "".join(f"<li>{html.escape(t)}</li>" for t in d["tips"]) + "</ul>", "#d9a21b"))

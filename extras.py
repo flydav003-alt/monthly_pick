@@ -158,15 +158,22 @@ def write_alert(out: Path, R, tips, top3=None, monthly=False, events=None, mon=N
     ps, pd_ = R.get("prev_state"), R.get("prev_date")
     changed = ps is not None and ps != R["state"]
     title = None
-    lines = [f"## 趨勢燈號 · {R['date'].date()}", f"**{LAMP[R['state']]}**　股池距 120 日線 {R['pool_gap']*100:+.1f}%，大盤 {R['tw_gap']*100:+.1f}%。"]
+    pend_ = R.get("pending", 0) if R["state"] > 0 else 0
+    lamp_now = LAMP[R["state"]].split("（")[0] + "（站回確認中，仍空手）" if pend_ else LAMP[R["state"]]
+    lines = [f"## 趨勢燈號 · {R['date'].date()}", f"**{lamp_now}**　股池距 120 日線 {R['pool_gap']*100:+.1f}%，大盤 {R['tw_gap']*100:+.1f}%。"]
     if changed:
         arrow = "⚠️ 燈號變化"
         lines.append(f"**{arrow}：{LAMP[ps].split('（')[0]} → {LAMP[R['state']].split('（')[0]}**（上次 {pd_}）。")
         if R["state"] == 0:
             lines.append("兩條趨勢線都跌破 120 日線：依規則下一個交易日全數出場、本月不進場。")
         elif ps == 0:
-            lines.append("已有任一條站回 120 日線：依規則可回場，依最新月報名單買進。")
+            if R.get("pending", 0):
+                lines.append(f"已有任一條站回 120 日線，但需連續 {R.get('confirm', 2)} 個交易日站穩才回場（目前第 {R['pending']} 天），確認前仍空手。")
+            else:
+                lines.append("已有任一條站回 120 日線並確認完成：依規則回場，依最新月報名單買進。")
         title = f"燈號變化：{LAMP[ps].split('（')[0]} → {LAMP[R['state']].split('（')[0]}（{R['date'].date()}）"
+    if R.get("pending", 0) and R["state"] > 0 and not changed:
+        lines.append(f"⏳ 進場確認中：已站回 120 日線第 {R['pending']}/{R.get('confirm', 2)} 天，確認前仍空手。")
     if tips:
         lines += ["", "### 我的持股提醒"] + [f"- {t}" for t in tips]
     new_ev = False
@@ -202,8 +209,8 @@ def write_alert(out: Path, R, tips, top3=None, monthly=False, events=None, mon=N
     import json as _j
     nm = lambda s: LAMP[s].split("（")[0]
     (out / "alert.json").write_text(_j.dumps(dict(
-        title=title or "", date=str(R["date"].date()), state=R["state"], state_name=LAMP[R["state"]], pool_gap=R["pool_gap"], tw_gap=R["tw_gap"],
-        changed=bool(changed), prev_name=nm(ps) if ps is not None else "", tips=list(tips or []),
+        title=title or "", date=str(R["date"].date()), state=R["state"], state_name=lamp_now, pool_gap=R["pool_gap"], tw_gap=R["tw_gap"],
+        changed=bool(changed), pending=int(R.get('pending', 0)) if R['state'] > 0 else 0, confirm=int(R.get('confirm', 2)), prev_name=nm(ps) if ps is not None else "", tips=list(tips or []),
         events=[dict(kind=k, sid=t["sid"], name=t["name"], px=(t["entry_px"] if k == "買進" else t["exit_px"]), why=(t["reason_in"] if k == "買進" else t["reason_out"])) for k, t in (events or [])],
         top3=[dict(sid=r.stock_id, name=r.name, score=float(r.score)) for r in top3.itertuples()] if (monthly and top3 is not None) else [],
         monitor=dict(level=(mon or {}).get("level", 0), label=(mon or {}).get("label", ""), checks=[dict(n=n, v=v, rule=r, l=l) for n, v, r, l in (mon or {}).get("checks", [])]),
@@ -315,7 +322,7 @@ HIST_START, HIST_END = "<!--HIST-->", "<!--/HIST-->"
 def auto_sim(sigs, raw, adj, hold, names):
     """從頭重播一次「照策略＋燈號」的模擬交易（每次執行都重算，所以結果固定、不會因重跑而重複）。
     規則：每個訊號日之後的『下一個交易日』起，採用該月前 3 名；燈號 > 0 才持有；
-         月報換股、燈號轉紅出場、燈號回場，都以『該日收盤價』成交（Actions 在收盤後執行，所以等於執行當下的價格）。"""
+         月報換股、燈號轉紅出場、燈號回場（站回 120 日線後確認 2 天），都以『該日收盤價』成交（Actions 在收盤後執行，所以等於執行當下的價格）。"""
     idx = raw.index
     sigs = sorted(sigs, key=lambda x: x[0])
     if not sigs:
@@ -346,7 +353,7 @@ def auto_sim(sigs, raw, adj, hold, names):
         for sid in picks:
             if sid in want and sid not in openp:
                 openp[sid] = dict(sid=sid, name=names.get(sid, ""), sig=sigs[k][0], src=sigs[k][1], k=k, entry_date=idx[t], entry_px=float(raw[sid].iloc[t]),
-                                  i=t, reason_in="月報進場" if new_sig else "燈號回場", open=True)
+                                  i=t, reason_in="月報進場" if new_sig else "確認後回場", open=True)
         if not openp and flat_since is None:
             flat_since = idx[t]
         elif openp:
@@ -384,12 +391,13 @@ def auto_now_html(trades, now, R, hold_days=None):
         body = (f'<div class="tw"><table><tr><th class="l">模擬持有中</th><th>進場日</th><th>進場價</th><th>最新價</th><th>損益<br><small>扣估算成本</small></th><th class="l">進場原因</th></tr>{rows}</table></div>')
         st = f'目前持有 {len(op)} 檔（依 {now["sig"].date()} 訊號名單）。'
     else:
-        why = "燈號為紅燈（兩條趨勢線都跌破 120 日線），依規則空手。" if not now["light_on"] else "目前沒有符合進場條件的名單，等待下一次月報。"
+        why = (("燈號為紅燈（兩條趨勢線都跌破 120 日線），依規則空手。" if R["state"] == 0 else f"燈號已站回 120 日線，但還在進場確認期（第 {R.get('pending', 0)}/{R.get('confirm', 2)} 天），確認完才回場。")
+               if not now["light_on"] else "目前沒有符合進場條件的名單，等待下一次月報。")
         since = f"自 {now['flat_since'].date()} 起空手。" if now.get("flat_since") is not None else ""
         body = f'<div class="box"><b>目前模擬倉位：空手。</b>{why}{since}</div>'
         st = ""
     nxt = ('<div class="sub" style="margin-top:6px">運作方式：每次 Actions 執行（平日收盤後）都會檢查燈號；月報出爐後的<b>下一個交易日收盤價</b>模擬進場，燈號轉紅時以<b>當日收盤價</b>模擬出場，'
-           '燈號轉回黃／綠時以當日收盤價回場。這是<b>模擬</b>，不會真的下單；成交價為收盤價，實際下單請在隔天開盤，價格會有落差。</div>')
+           '燈號轉回黃／綠後，要<b>連續 2 個交易日</b>站穩，第 2 天收盤價才回場（避免來回洗盤）。這是<b>模擬</b>，不會真的下單；成交價為收盤價，實際下單請在隔天開盤，價格會有落差。</div>')
     return f'{AUTO_START}<h2>策略模擬持倉（依燈號自動進出）</h2>{evh}{body}<div class="sub" style="margin-top:6px">{st}</div>{nxt}{AUTO_END}'
 
 
@@ -443,7 +451,7 @@ def auto_detail_html(sigs, trades, names):
     keep = 3
     top = "".join(blocks[:keep])
     rest = (f'<details class="fold"><summary>展開更早的 {len(blocks)-keep} 個月</summary>' + "".join(blocks[keep:]) + "</details>") if len(blocks) > keep else ""
-    note = ('<div class="sub" style="margin-top:8px">燈號版 = 照規則 B 名單，且只在燈號為黃／綠燈時持有：紅燈那天收盤出場、轉回黃／綠燈那天收盤回場。報酬以還原權息價計、已扣估算手續費與證交稅。'
+    note = ('<div class="sub" style="margin-top:8px">燈號版 = 照規則 B 名單，且只在燈號為黃／綠燈時持有：紅燈那天收盤出場；轉回黃／綠燈後連續 2 個交易日站穩，第 2 天收盤回場。報酬以還原權息價計、已扣估算手續費與證交稅。'
             '「回測模擬」不是你實際買的；不看燈號、每月都進場的版本在下方摺疊區。</div>')
     return head + top + rest + note
 
@@ -491,7 +499,9 @@ def hero_html(R, now, trades, mon):
         big = f"持有 {len(op)} 檔，今日無動作"
         sub = "、".join(f'{t["sid"]} {t["name"]}（{t["net"]*100:+.1f}%）' for t in op) + f"。下次月報約 {next_month_run(now['last']).strftime('%m/%d')}。"
     elif R["state"] == 0:
-        big, sub = "空手觀望", f"燈號紅燈：股池與大盤都在 120 日線下。等任一條站回 120 日線才進場；下次月報約 {next_month_run(now['last']).strftime('%m/%d')}。"
+        big, sub = "空手觀望", f"燈號紅燈：股池與大盤都在 120 日線下。等任一條站回 120 日線並連續 2 天站穩才進場；下次月報約 {next_month_run(now['last']).strftime('%m/%d')}。"
+    elif R.get("pending", 0) and R["state"] > 0:
+        big, sub = "空手，進場確認中", f"燈號已站回 120 日線，確認第 {R['pending']}/{R.get('confirm', 2)} 天；確認完成當天收盤才模擬進場。下次月報約 {next_month_run(now['last']).strftime('%m/%d')}。"
     else:
         big, sub = "空手，等待月報名單", f"燈號為{ {2:'綠燈',1:'黃燈'}[R['state']] }，可進場；下次月報約 {next_month_run(now['last']).strftime('%m/%d')} 出爐後依名單模擬進場。"
     warn = ""
@@ -602,4 +612,4 @@ def monitor_html(mon):
     return (f'{MON_START}<h2>實盤追蹤（是否偏離回測）</h2><div class="chg {col}"><b>{mon["label"]}</b>　自 {pd.Timestamp(mon["since"]).date()} 起 {mon["n"]} 個交易日：策略 <b class="{_cls(mon["cum"])}">{mon["cum"]*100:+.1f}%</b>，同期股池 {mon["pcum"]*100:+.1f}%。</div>'
             f'<div class="tw"><table><tr><th class="l">檢查項目</th><th>目前</th><th class="l">門檻</th><th>狀態</th></tr>{rows}</table></div>'
             f'<div class="card" style="margin-top:10px;padding:10px 14px"><div class="cd"><span class="dot" style="background:#1f6fa8"></span>策略模擬淨值　<span class="dot" style="background:#9a9384"></span>股池等權（同期）</div>{svg}</div>'
-            f'<div class="sub" style="margin-top:6px">回測參考：加燈號年化約 66%（事後挑選，合理預期 25~35%）、最大回落約 −45%。這是模擬倉位（收盤價成交、已扣估算成本），不是你的真實帳戶；時間越短，數字越不可靠。</div>{MON_END}')
+            f'<div class="sub" style="margin-top:6px">回測參考：加燈號（進場確認 2 天）年化約 68%（事後挑選，合理預期 25~35%）、最大回落約 −45%。這是模擬倉位（收盤價成交、已扣估算成本），不是你的真實帳戶；時間越短，數字越不可靠。</div>{MON_END}')

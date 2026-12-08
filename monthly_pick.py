@@ -294,9 +294,12 @@ ul.arch{list-style:none;margin:0;padding:0}ul.arch li{padding:5px 0;border-botto
 
 
 # ───────────────────────── 燈號：股池 / 大盤 120 日線濾網 ─────────────────────────
-# 規則（A′）：股池等權指數 > 120 日線，或 加權指數 > 120 日線 → 任一成立就持有；兩者都跌破才空手。
-# 回測 2014-09~2026-12：年化約 66%、最大回落 -45%（無濾網 64% / -70%）；濾網為事後設計，數字偏樂觀。
+# 規則（A′＋進場確認）：股池等權指數 > 120 日線，或 加權指數 > 120 日線 → 任一成立就持有；兩者都跌破才空手。
+#   出場：兩者都跌破當天收盤就出場（不等確認）。
+#   進場：空手後，任一條站回 120 日線（轉黃或綠）要「連續 REG_CONFIRM 個交易日」都成立，第 N 天收盤才回場。
+# 回測 2014-09~2026-12：年化約 68%、最大回落 -45%（無濾網 64% / -70%）；濾網為事後設計，數字偏樂觀。
 REG_MA = 120
+REG_CONFIRM = 2
 REG_START, REG_END = "<!--REGIME-->", "<!--/REGIME-->"
 
 
@@ -311,6 +314,29 @@ def light_adj(cache: Path):
     return (1 + _ret.mask(_bad, 0).fillna(0)).cumprod().where(adj.notna()), raw
 
 
+def confirm_hold(raw_on, kin=REG_CONFIRM):
+    """raw_on：每天『任一條在 120 日線上』(0/1，NaN=尚無資料)。持有→空手：當天；空手→持有：需連續 kin 天。
+    回傳 (hold, pending)；pending＝目前已站回但還在確認的天數（0 表示沒有在等）。"""
+    hv, pv = [], []
+    cur, cnt = None, 0
+    for v in raw_on.values:
+        if pd.isna(v):
+            hv.append(np.nan); pv.append(0); continue
+        v = int(v)
+        if cur is None:
+            cur = v
+        elif cur == 1 and v == 0:
+            cur, cnt = 0, 0
+        elif cur == 0 and v == 1:
+            cnt += 1
+            if cnt >= kin:
+                cur, cnt = 1, 0
+        else:
+            cnt = 0
+        hv.append(float(cur)); pv.append(cnt if cur == 0 else 0)
+    return pd.Series(hv, index=raw_on.index), pd.Series(pv, index=raw_on.index)
+
+
 def regime_calc(adj, cache: Path):
     ret = adj.pct_change(fill_method=None)
     pool = ret.where(ret.abs() < 0.25).mean(axis=1).fillna(0)
@@ -320,7 +346,7 @@ def regime_calc(adj, cache: Path):
     pm, tm = pidx.rolling(REG_MA).mean(), tw.rolling(REG_MA).mean()
     A, B = pidx > pm, tw > tm
     n_on = (A.astype(int) + B.astype(int)).where(pm.notna() & tm.notna())
-    hold = (n_on > 0).where(n_on.notna())
+    hold, pend = confirm_hold((n_on > 0).astype(float).where(n_on.notna()))
     h = hold.dropna().astype(int)
     flips = h[h.diff().fillna(0) != 0]
     st = int(n_on.iloc[-1])
@@ -331,7 +357,7 @@ def regime_calc(adj, cache: Path):
         else:
             break
     return dict(hold=hold, date=pidx.index[-1], state=st, pool_gap=float(pidx.iloc[-1] / pm.iloc[-1] - 1), tw_gap=float(tw.iloc[-1] / tm.iloc[-1] - 1),
-                pool=pidx, pool_ma=pm, tw=tw, tw_ma=tm, flips=flips, run=run, n=int(adj.iloc[-1].notna().sum()), tw_last=float(tw.iloc[-1]), tw_ma_last=float(tm.iloc[-1]))
+                pool=pidx, pool_ma=pm, tw=tw, tw_ma=tm, flips=flips, run=run, pending=int(pend.iloc[-1]), confirm=REG_CONFIRM, n=int(adj.iloc[-1].notna().sum()), tw_last=float(tw.iloc[-1]), tw_ma_last=float(tm.iloc[-1]))
 
 
 def _two_line(s, m, w=340, h=150, n=200):
@@ -371,7 +397,7 @@ def _two_line(s, m, w=340, h=150, n=200):
 REG_META = {
     2: ("green", "綠燈", "全面站上", "兩條趨勢線都在 120 日線之上。照月報操作：買進 / 續抱。"),
     1: ("yellow", "黃燈", "警戒，仍持有", "只有一條站上 120 日線。回測規則仍持有；若另一條也跌破就轉紅燈、下一個交易日全數出場。"),
-    0: ("red", "紅燈", "空手", "股池與大盤都跌破 120 日線。本月名單僅供觀察、不要買進；已持有者依規則下一個交易日出場，等任一條站回再進場。"),
+    0: ("red", "紅燈", "空手", "股池與大盤都跌破 120 日線。本月名單僅供觀察、不要買進；已持有者依規則下一個交易日出場；之後任一條站回 120 日線，還要連續 2 個交易日都站穩，第 2 天收盤才回場。"),
 }
 
 
@@ -390,13 +416,19 @@ def regime_html(R):
     g1 = gauge(f"股池等權指數（{R['n']} 檔平均）", R["pool_gap"], None, None, _two_line(R["pool"], R["pool_ma"]))
     g2 = gauge("加權指數 ^TWII", R["tw_gap"], None, None, _two_line(R["tw"], R["tw_ma"]))
     fl = R["flips"].tail(6)[::-1]
-    items = "".join(f'<li><b>{d.date()}</b>　{"🟢 回場（任一站回 120 日線）" if v == 1 else "🔴 轉空手（兩者都跌破）"}</li>' for d, v in fl.items())
+    items = "".join(f'<li><b>{d.date()}</b>　{"🟢 回場（站回 120 日線並確認 2 天）" if v == 1 else "🔴 轉空手（兩者都跌破）"}</li>' for d, v in fl.items())
     since = R["flips"].index[-1].date() if len(R["flips"]) else "–"
     ps = R.get("prev_state")
     chg = ""
     if ps is not None and ps != R["state"]:
         chg = (f'<div class="chg {cls}">⚠ 燈號變化：{ex.LAMP[ps].split("（")[0]} → <b>{ex.LAMP[R["state"]].split("（")[0]}</b>'
                f'（上次檢查 {R.get("prev_date")}，本次 {R["date"].date()}）</div>')
+    pend = R.get("pending", 0) if R["state"] > 0 else 0
+    if pend:
+        tag = "站回確認中，仍空手"
+        n_need = R.get("confirm", REG_CONFIRM)
+        act = f"⏳ 已站回 120 日線，但目前還在<b>確認期（第 {pend}/{n_need} 天）</b>：連續 {n_need} 個交易日都站穩，第 {n_need} 天收盤才回場；期間仍空手。若中途又跌破就重算。"
+    chg += (f'<div class="chg {cls}">⏳ 進場確認中（{pend}/{R.get("confirm", REG_CONFIRM)} 天）：目前仍空手，不要提前買進。</div>') if pend else ""
     return f"""{REG_START}
 {chg}<div class="reg {cls}">
  <div class="rl">{lamp}</div>
@@ -407,8 +439,8 @@ def regime_html(R):
  <div class="rg">{g1}{g2}</div>
 </div>
 <details class="fold"><summary>燈號規則、回測成績與最近轉換</summary><div class="box" style="margin-top:6px">
-<ul><li><b>規則</b>：股池等權指數 &gt; 120 日線，<b>或</b>加權指數 &gt; 120 日線，任一成立就持有；<b>兩者都跌破</b>才空手。股池＝名單內全部股票的每日報酬等權平均（不是每月選的 3 檔）。</li>
-<li><b>回測（2014-09~2026-12）</b>：規則B 無濾網年化約 64%、最大回落 −70%；加上此燈號年化約 66%、最大回落 −45%。樣本內／外回落分別約 −33%／−45%。</li>
+<ul><li><b>規則</b>：股池等權指數 &gt; 120 日線，<b>或</b>加權指數 &gt; 120 日線，任一成立就持有；<b>兩者都跌破</b>當天收盤就出場；空手後任一條站回（轉黃或綠）要<b>連續 2 個交易日</b>都站穩，第 2 天收盤才回場（減少來回洗盤）。股池＝名單內全部股票的每日報酬等權平均（不是每月選的 3 檔）。</li>
+<li><b>回測（2014-09~2026-12）</b>：規則B 無濾網年化約 64%、最大回落 −70%；加上此燈號（含進場確認 2 天）年化約 68%、最大回落 −45%，每年進出約 4.8 次（不確認為 7 次）。樣本內／外回落分別約 −29%／−45%。</li>
 <li><b>限制</b>：濾網是看過歷史才選的；股池為事後挑選的強勢股；效果主要來自 2021–22 那一次大回檔。均線濾網比高點晚 1~2 個月才轉燈，<b>不能避開全部下跌</b>（2026-09 起的回檔，約在 10 月底才轉空手）。</li></ul>
 <div style="margin-top:8px"><b>最近 6 次轉換</b></div><ul>{items}</ul></div></details>
 {REG_END}"""
@@ -492,7 +524,7 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
 OUT_DIR = Path("docs")
 
 
-def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html=""):
+def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html="", reg_pending=0):
     top3, nxt = L.head(3), L.iloc[3:10]
     ind_count = {}
     for _c in ("industry", "group"):
@@ -543,8 +575,8 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
                '<div class="sub" style="margin-top:6px">第 4~10 名可作為備選：若前 3 名中有流動性不足或不想持有的標的，可由備選遞補（回測只驗證過嚴格取前 3 名）。</div>')
 
     ym = pd.Timestamp(last).strftime("%Y年%m月")
-    red_note = ('<div class="warn" style="font-size:14px;margin:12px 0 0"><b>紅燈：本月建議空手。</b>下方名單與換股指令是「若要持有」的排名結果，僅供觀察；轉回黃／綠燈再依名單進場。</div>'
-                if reg_state == 0 else "")
+    red_note = (f'<div class="warn" style="font-size:14px;margin:12px 0 0"><b>{"紅燈" if reg_state == 0 else "進場確認期"}：本月建議空手。</b>下方名單與換股指令是「若要持有」的排名結果，僅供觀察；轉回黃／綠燈、且連續 2 個交易日站穩（確認期結束）再依名單進場。</div>'
+                if (reg_state == 0 or reg_pending) else "")
     html_ = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>每月選股報告 {ym}</title><style>{CSS}{REG_CSS}</style></head><body><div class="wrap">
 <div class="hdr"><div><h1>每月選股報告 · {ym}</h1>
@@ -734,7 +766,7 @@ def main():
     (out / "regime.html").write_text(regime_page(R), encoding="utf-8")
     L.drop(columns=["rev_yoy_series", "px_series"]).head(30)[["rank", "stock_id", "name", "score", "close", "yoy_3m", "gm_ttm", "cfo_ni", "pe", "mom", "val20"]].to_csv(out / "latest_top30.csv", index=False, encoding="utf-8-sig")
     hold_html = ex.holdings_html(hd, raw, names, out, R["state"])
-    page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"], hold_html, auto_html, X["hero"], X["mon"])
+    page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"], hold_html, auto_html, X["hero"], X["mon"], R.get("pending", 0))
     (out / "index.html").write_text(page, encoding="utf-8")
     ymk = pd.Timestamp(last).strftime("%Y-%m")
     if not is_preview:
