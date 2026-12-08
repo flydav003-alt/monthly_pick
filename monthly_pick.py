@@ -524,7 +524,7 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
 OUT_DIR = Path("docs")
 
 
-def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html="", reg_pending=0):
+def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html="", reg_pending=0, sim_open=None, light_on=True):
     top3, nxt = L.head(3), L.iloc[3:10]
     ind_count = {}
     for _c in ("industry", "group"):
@@ -539,6 +539,12 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
         return perf_prev.get(sid, {})
     def money(x):
         return "–" if pd.isna(x) else f"{x:,.2f}"
+    if sim_open is not None:
+        # 以「策略模擬持倉」（照燈號進出）為準，而不是假設每月都進場
+        prev = pd.DataFrame({"stock_id": [t["sid"] for t in sim_open]}) if sim_open else None
+        perf_prev = {t["sid"]: dict(name=t["name"], ret=t["ret"], entry_date=t["entry_date"].strftime("%m/%d"), entry_px=t["entry_px"],
+                                    now_px=t["exit_px"], now_date=t["exit_date"].strftime("%m/%d")) for t in sim_open}
+        prev_src = "策略模擬"
     if prev is not None:
         prev_ids = list(prev["stock_id"])
         for sid in prev_ids:
@@ -553,14 +559,19 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
                          f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">仍在前 3 名（分數 {r.score:.0f}）</td></tr>')
             else:
                 rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">新進前 3 名，分數 {r.score:.0f}</td></tr>'
-        src_note = ("上期持股為你的<b>實際記錄</b>" if prev_src == "實際記錄" else "你尚無實際記錄，上期持股是<b>回測模擬</b>（假設你上月已依策略買進）")
-        note = f"{src_note}；上次訊號日 {prev['date'].iloc[0]}。報酬 = 入場日收盤 → 最新收盤，未含股利與交易成本"
+        src_note = ("上期持股為你的<b>實際記錄</b>" if prev_src == "實際記錄" else "上期持股是<b>策略模擬持倉</b>（照燈號進出，空手月份不持股）" if prev_src == "策略模擬" else "你尚無實際記錄，上期持股是<b>回測模擬</b>（假設你上月已依策略買進）")
+        note = f"{src_note}；{"上次訊號日 " + str(prev["date"].iloc[0]) if "date" in prev.columns else "持倉依策略模擬"}。報酬 = 入場日收盤 → 最新收盤，未含股利與交易成本"
     else:
         for r in top3.itertuples():
             rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">首次執行，分數 {r.score:.0f}</td></tr>'
         note = "尚無上期紀錄"
     order = (f'<div class="tw"><table><tr><th class="l">動作</th><th class="l">股票</th><th>入場日</th><th>入場價</th><th>最新價</th><th>持有報酬</th><th class="l">原因</th></tr>{rows}</table></div>'
              f'<div class="sub" style="margin-top:6px">{note}。操作時點：本報告出爐後的下一個交易日，三檔等權重（各 1/3）。更早的紀錄見下方「歷史換股紀錄」。</div>')
+
+    if sim_open is not None and not light_on:
+        why = "燈號紅燈（股池與大盤都跌破 120 日線）" if not reg_pending else f"燈號已站回 120 日線，但還在進場確認期（第 {reg_pending}/{REG_CONFIRM} 天）"
+        order = (f'<div class="box"><b>本月沒有換股動作：目前空手。</b>{why}，依規則不進場；策略模擬持倉目前沒有任何持股，所以也沒有要賣的。'
+                 f'<br>要等燈號轉回並確認完成，才會依當時最新名單進場。上方「前 3 名」與下方排名只是觀察名單。</div>')
 
     # 前 10 名表
     def c(v, sc):
@@ -626,7 +637,7 @@ def history_block(sigs_auto, raw, adj, R, names, since=None):
             + f'<h3 class="h3">燈號進出場明細（照燈號操作的模擬結果）</h3>{detail}'
             + f'<details class="fold"><summary>參考：不看燈號、每月都進場的每期明細</summary>{old}</details>')
     mon = ex.monitor_calc(trades, adj, R, since)
-    X = dict(hero=ex.hero_html(R, now, trades, mon) if now else "", mon=ex.monitor_html(mon), mon_d=mon)
+    X = dict(hero=ex.hero_html(R, now, trades, mon) if now else "", mon=ex.monitor_html(mon), mon_d=mon, trades=trades, now=now)
     return hist, ex.auto_now_html(trades, now, R), (ex.auto_events(trades, now["last"]) if now else []), X
 
 
@@ -766,7 +777,8 @@ def main():
     (out / "regime.html").write_text(regime_page(R), encoding="utf-8")
     L.drop(columns=["rev_yoy_series", "px_series"]).head(30)[["rank", "stock_id", "name", "score", "close", "yoy_3m", "gm_ttm", "cfo_ni", "pe", "mom", "val20"]].to_csv(out / "latest_top30.csv", index=False, encoding="utf-8-sig")
     hold_html = ex.holdings_html(hd, raw, names, out, R["state"])
-    page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"], hold_html, auto_html, X["hero"], X["mon"], R.get("pending", 0))
+    page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"], hold_html, auto_html, X["hero"], X["mon"], R.get("pending", 0),
+                      [t for t in X["trades"] if t["open"]] if X["now"] else None, bool(X["now"].get("light_on", True)) if X["now"] else True)
     (out / "index.html").write_text(page, encoding="utf-8")
     ymk = pd.Timestamp(last).strftime("%Y-%m")
     if not is_preview:

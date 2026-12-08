@@ -86,14 +86,8 @@ def holdings_calc(h, raw, names, out, state):
 
 def holdings_html(h, raw, names, out, state):
     opn, cls_, tips = holdings_calc(h, raw, names, out, state)
-    guide = ('<details class="fold"><summary>如何記錄我的實際買賣？</summary><div class="box" style="margin-top:6px"><ul>'
-             '<li>到 GitHub 專案打開 <b>holdings.csv</b>，每買進一檔就新增一列（欄位：stock_id, buy_date, buy_price, shares, sell_date, sell_price, note）。</li>'
-             '<li>賣出時在同一列補上 sell_date 與 sell_price，就會移到「已結束的交易」。<b>shares</b>（股數）可留空，留空只顯示百分比。</li>'
-             '<li>價格請填你的實際成交價。損益已<b>扣除估算的手續費與證交稅</b>（買 0.1425%、賣 0.4425%，未計券商折讓與股利）。</li>'
-             '<li>每週六與每月月報都會用最新收盤重算；這裡只做記錄，不會下單。</li></ul></div></details>')
     if not len(h) or (not opn and not cls_):
-        return (f'{HOLD_START}<h2>我的持股損益</h2><div class="box">尚未記錄實際持股。買進後把成交價記在 <b>holdings.csv</b>，這裡就會顯示實際損益、'
-                f'是否仍在前 3 名、以及與策略建議的差異。</div>{guide}{HOLD_END}')
+        return f'{HOLD_START}{HOLD_END}'  # 沒有手動記錄就不顯示；策略模擬持倉已自動追蹤
     cards = ""
     if opn:
         avg = np.mean([o["net"] for o in opn])
@@ -124,7 +118,7 @@ def holdings_html(h, raw, names, out, state):
         rr = "".join(f'<tr><td class="l"><b>{c["sid"]}</b> {html.escape(str(c["name"]))}</td><td>{c["bd"].strftime("%Y/%m/%d") if pd.notna(c["bd"]) else "–"} → {c["sd"].strftime("%m/%d")}</td>'
                      f'<td>{c["bp"]:,.2f} → {c["sp"]:,.2f}</td><td class="{_cls(c["net"])}"><b>{_p(c["net"])}</b></td></tr>' for c in sorted(cls_, key=lambda x: x["sd"], reverse=True)[:30])
         t_closed = (f'<details class="fold"><summary>已結束的交易（{len(cls_)} 筆）</summary><div class="tw"><table><tr><th class="l">股票</th><th>日期</th><th>買 → 賣</th><th>損益(扣成本)</th></tr>{rr}</table></div></details>')
-    return f'{HOLD_START}<h2>我的持股損益</h2>{cards}{t_open}{t_closed}{guide}{HOLD_END}'
+    return f'{HOLD_START}<h2>我的持股損益</h2>{cards}{t_open}{t_closed}{HOLD_END}'
 
 
 def holdings_patch(index_f: Path, block: str):
