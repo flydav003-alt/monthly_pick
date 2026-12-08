@@ -27,6 +27,9 @@ LIQ_MIN_NTD = 30e6  # 近 20 日平均成交值低於 3,000 萬元就標示
 
 
 # ───────────────────────── 計算 ─────────────────────────
+import extras as ex
+
+
 def compute(cache: Path):
     rep = []
     P = sg.build_panel(cache, rep, day=11, append_last=True)
@@ -135,7 +138,10 @@ def flags(r, ind_count):
         f.append(f"近 6 個月已上漲 {r.mom*100:.0f}%，追高風險")
     if pd.notna(r.val20) and r.val20 < LIQ_MIN_NTD:
         f.append(f"近 20 日平均成交值僅 {r.val20/1e6:.0f} 百萬元，流動性偏低")
-    if ind_count.get(getattr(r, "industry", ""), 0) >= 2 and getattr(r, "industry", ""):
+    g = getattr(r, "group", "") or ""
+    if g and ind_count.get(g, 0) >= 2:
+        f.append(f"前 3 名中有 {ind_count[g]} 檔同為「{g}」，分散度不足（族群景氣高度連動）")
+    elif ind_count.get(getattr(r, "industry", ""), 0) >= 2 and getattr(r, "industry", "") and not g:
         f.append(f"前 3 名中有 {ind_count[r.industry]} 檔同為「{r.industry}」，分散度不足")
     return f
 
@@ -206,7 +212,7 @@ def render_period(p, names):
     cls_ = "up" if pd.notna(p["avg"]) and p["avg"] > 0 else "dn"
     return (f'<div class="period"><div class="ph"><span><b>{p["sig"].strftime("%Y-%m-%d")}</b> 訊號 · 入場 {p["a"].strftime("%m/%d")} → {"最新" if p["open"] else "出場"} {p["b"].strftime("%m/%d")}</span>'
             f'<span>{tag}{st}<span class="pr {cls_}">3檔平均 {pct(p["avg"],1,True)}</span></span></div>'
-            f'<table><tr><th class="l">股票</th><th>分數</th><th>入場價</th><th>{"最新價" if p["open"] else "出場價"}</th><th>報酬</th></tr>{trs}</table></div>')
+            f'<div class="tw"><table><tr><th class="l">股票</th><th>分數</th><th>入場價</th><th>{"最新價" if p["open"] else "出場價"}</th><th>報酬</th></tr>{trs}</table></div></div>')
 
 
 def render_history(periods, names, keep=3):
@@ -223,7 +229,7 @@ def render_history(periods, names, keep=3):
 
     s3, s24 = stats(closed[:3]), stats(closed)
     n_act = sum(1 for p in closed if p["src"] == "實際記錄")
-    head = (f'<div class="picks" style="grid-template-columns:repeat(3,1fr);margin-bottom:14px">'
+    head = (f'<div class="picks stat3" style="grid-template-columns:repeat(3,1fr);margin-bottom:14px">'
             f'<div class="card"><div class="cd">近 3 期（已結束）</div><div class="sc" style="font-size:26px">{s3[0]}</div><div class="cd">平均每期 · 勝率 {s3[1]} · 累積 {s3[2]}</div></div>'
             f'<div class="card"><div class="cd">近 {len(closed)} 期（約 {len(closed)/12:.1f} 年）</div><div class="sc" style="font-size:26px">{s24[0]}</div><div class="cd">平均每期 · 勝率 {s24[1]} · 累積 {s24[2]}</div></div>'
             f'<div class="card"><div class="cd">資料來源</div><div class="sc" style="font-size:26px">{n_act} / {len(closed)-n_act}</div><div class="cd">實際記錄期數 / 回測模擬期數</div></div></div>')
@@ -261,7 +267,22 @@ td:first-child,th:first-child,td.l,th.l{text-align:left}.buy{color:#b03a2e;font-
 .period{background:#fffdf8;border:1px solid #e8dfcb;border-radius:12px;padding:10px 14px;margin:10px 0}.ph{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:13.5px;margin-bottom:6px}
 .pr{font-weight:800;font-size:15px;margin-left:8px}.tag{display:inline-block;font-size:11.5px;border-radius:10px;padding:1px 9px;margin-left:6px}.s-a{background:#f3e3b8;color:#6b4e0a}.s-b{background:#ebe7dd;color:#6b6558}.s-o{background:#e3eef8;color:#1f5fa8}
 details.fold{margin-top:10px}details.fold summary{cursor:pointer;color:#8a6d1f;font-weight:700;padding:8px 2px}
-@media(max-width:900px){.picks{grid-template-columns:1fr}}
+.tw{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:10px;margin:0}
+.exit{color:#b8541a}.keep{color:#8a6d1f}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:middle}
+.h3{font-size:15px;margin:18px 0 8px;color:#6b5a30}.chg{background:#fdf0e4;border:1px solid #efd2b0;border-left:6px solid #d9a21b;border-radius:10px;padding:9px 14px;font-size:14px;margin-bottom:10px;color:#7a4a10}
+.chg.red{border-left-color:#c0392b;background:#fdecea;color:#8c2a20}.chg.green{border-left-color:#2e7d32;background:#eaf5e8;color:#245c27}
+@media(max-width:900px){.picks{grid-template-columns:1fr}.picks.stat3{grid-template-columns:1fr !important}}
+@media(max-width:700px){
+ body{padding:16px 10px 44px}h1{font-size:22px}h2{font-size:17px;margin:28px 0 10px}
+ .card{padding:13px 13px}.nm{font-size:20px}.sc{font-size:30px}
+ .grid{grid-template-columns:repeat(2,1fr)}
+ .pill{margin-bottom:5px}.hdr>div:last-child{max-width:100%}
+ table{font-size:12px}th,td{padding:6px 7px}
+ .period{padding:9px 10px}.ph{flex-direction:column;gap:3px}.pr{margin-left:0;display:block}
+ .bl{width:84px}.sp{flex-direction:column;gap:6px}
+ .box{padding:11px 13px;font-size:13px}
+}
 """
 
 
@@ -278,9 +299,10 @@ def light_adj(cache: Path):
     px = pd.read_csv(sg.csvpath(cache, "prices"), parse_dates=["date"], dtype={"stock_id": str})
     px = px.drop_duplicates(["date", "stock_id"], keep="last")
     adj = px.pivot(index="date", columns="stock_id", values="adj_close").sort_index().ffill(limit=5)
+    raw = px.pivot(index="date", columns="stock_id", values="close").sort_index().ffill(limit=5)
     _ret = adj.pct_change(fill_method=None)
     _bad = (_ret.abs() > 0.25) & (adj.notna().cumsum() > 6)
-    return (1 + _ret.mask(_bad, 0).fillna(0)).cumprod().where(adj.notna())
+    return (1 + _ret.mask(_bad, 0).fillna(0)).cumprod().where(adj.notna()), raw
 
 
 def regime_calc(adj, cache: Path):
@@ -302,22 +324,42 @@ def regime_calc(adj, cache: Path):
             run += 1
         else:
             break
-    return dict(date=pidx.index[-1], state=st, pool_gap=float(pidx.iloc[-1] / pm.iloc[-1] - 1), tw_gap=float(tw.iloc[-1] / tm.iloc[-1] - 1),
+    return dict(hold=hold, date=pidx.index[-1], state=st, pool_gap=float(pidx.iloc[-1] / pm.iloc[-1] - 1), tw_gap=float(tw.iloc[-1] / tm.iloc[-1] - 1),
                 pool=pidx, pool_ma=pm, tw=tw, tw_ma=tm, flips=flips, run=run, n=int(adj.iloc[-1].notna().sum()), tw_last=float(tw.iloc[-1]), tw_ma_last=float(tm.iloc[-1]))
 
 
-def _two_line(s, m, w=300, h=86, n=160):
-    s, m = s.dropna().tail(n), m.reindex(s.dropna().tail(n).index)
+def _two_line(s, m, w=340, h=150, n=200):
+    """指數(實線)與120日線(虛線)；標出每次突破/跌破的日期。"""
+    s = s.dropna().tail(n)
+    m = m.reindex(s.index)
     lo, hi = min(s.min(), m.min()), max(s.max(), m.max())
-    f = lambda i, x: f"{i/(len(s)-1)*w:.1f},{h-4-(x-lo)/((hi-lo) or 1)*(h-8):.1f}"
-    ps = " ".join(f(i, x) for i, x in enumerate(s.values))
-    pm_ = " ".join(f(i, x) for i, x in enumerate(m.values) if pd.notna(x))
-    ok = s.iloc[-1] > m.iloc[-1]
-    c = "#2e7d32" if ok else "#c0392b"
-    lx, ly = f(len(s) - 1, s.iloc[-1]).split(",")
-    return (f'<svg viewBox="0 0 {w} {h}" width="100%" height="{h}" preserveAspectRatio="none">'
+    padt, padb = 22, 20
+    X = lambda i: i / (len(s) - 1) * (w - 8) + 4
+    Y = lambda v: h - padb - (v - lo) / ((hi - lo) or 1) * (h - padt - padb)
+    ps = " ".join(f"{X(i):.1f},{Y(v):.1f}" for i, v in enumerate(s.values))
+    pm_ = " ".join(f"{X(i):.1f},{Y(v):.1f}" for i, v in enumerate(m.values) if pd.notna(v))
+    above = (s > m).values
+    c = "#2e7d32" if above[-1] else "#c0392b"
+    marks, lastx, k = "", -99, 0
+    for i in range(1, len(s)):
+        if above[i] != above[i - 1]:
+            up = bool(above[i])
+            col = "#2e7d32" if up else "#c0392b"
+            x, y = X(i), Y(s.values[i])
+            marks += f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="#fff" stroke="{col}" stroke-width="2"/>'
+            if x - lastx >= 40:  # 太擠的標籤略過，只留圓點
+                ty = 12 if k % 2 == 0 else 24
+                anc = "end" if x > w - 40 else ("start" if x < 40 else "middle")
+                marks += (f'<text x="{x:.1f}" y="{ty}" font-size="11.5" font-weight="700" fill="{col}" text-anchor="{anc}">'
+                          f'{s.index[i].strftime("%m/%d")}{"站上" if up else "跌破"}</text>'
+                          f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{ty + 2}" y2="{y - 5:.1f}" stroke="{col}" stroke-width="0.8" stroke-dasharray="2 2" opacity=".55"/>')
+                lastx, k = x, k + 1
+    ax = (f'<text x="4" y="{h - 5}" font-size="9.5" fill="#a89f88">{s.index[0].strftime("%Y/%m/%d")}</text>'
+          f'<text x="{w - 4}" y="{h - 5}" font-size="9.5" fill="#a89f88" text-anchor="end">{s.index[-1].strftime("%Y/%m/%d")}</text>')
+    return (f'<svg viewBox="0 0 {w} {h}" width="100%" style="display:block;margin-top:6px">{ax}'
             f'<polyline fill="none" stroke="#b9ad8f" stroke-width="1.6" stroke-dasharray="4 3" points="{pm_}"/>'
-            f'<polyline fill="none" stroke="{c}" stroke-width="2" points="{ps}"/></svg>')
+            f'<polyline fill="none" stroke="{c}" stroke-width="2" points="{ps}"/>{marks}</svg>'
+            f'<div class="lg"><span><i style="background:{c}"></i>指數</span><span><i class="dash"></i>120 日線</span><span>○ 突破／跌破日</span></div>')
 
 
 REG_META = {
@@ -344,8 +386,13 @@ def regime_html(R):
     fl = R["flips"].tail(6)[::-1]
     items = "".join(f'<li><b>{d.date()}</b>　{"🟢 回場（任一站回 120 日線）" if v == 1 else "🔴 轉空手（兩者都跌破）"}</li>' for d, v in fl.items())
     since = R["flips"].index[-1].date() if len(R["flips"]) else "–"
+    ps = R.get("prev_state")
+    chg = ""
+    if ps is not None and ps != R["state"]:
+        chg = (f'<div class="chg {cls}">⚠ 燈號變化：{ex.LAMP[ps].split("（")[0]} → <b>{ex.LAMP[R["state"]].split("（")[0]}</b>'
+               f'（上次檢查 {R.get("prev_date")}，本次 {R["date"].date()}）</div>')
     return f"""{REG_START}
-<div class="reg {cls}">
+{chg}<div class="reg {cls}">
  <div class="rl">{lamp}</div>
  <div class="rm"><div class="rk">趨勢燈號 · {R['date'].date()} 收盤</div>
   <div class="rt">{nm}　<span>{tag}</span></div>
@@ -373,8 +420,10 @@ REG_CSS = """
 .gt{font-size:12.5px;color:#6b5a30;font-weight:700}.gv{font-size:26px;font-weight:800;line-height:1.1}.gs{font-size:11.5px;color:#8a8473}
 .gb{position:relative;height:8px;background:#efe7d3;border-radius:5px;margin:8px 0 2px}.gb .zero{position:absolute;left:50%;top:-3px;width:2px;height:14px;background:#b9ad8f}
 .gb .mk{position:absolute;top:-4px;width:14px;height:16px;border-radius:5px;transform:translateX(-50%)}
+.lg{display:flex;gap:12px;font-size:10.5px;color:#8a8473;margin-top:2px}.lg i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:4px;vertical-align:middle}.lg i.dash{background:repeating-linear-gradient(90deg,#b9ad8f 0 4px,transparent 4px 7px)}
 .gn{display:flex;justify-content:space-between;font-size:10px;color:#a89f88;margin-bottom:6px}
 @media(max-width:900px){.reg{grid-template-columns:1fr}.rg{grid-template-columns:1fr}}
+@media(max-width:700px){.reg{padding:14px 14px;gap:12px}.rl{flex-direction:row;width:auto;padding:8px 18px;gap:12px;justify-self:start;margin:0}.lp{width:26px;height:26px}.rt{font-size:26px}}
 """
 
 
@@ -386,6 +435,7 @@ def regime_page(R):
 
 def regime_log(R, out: Path):
     f = out / "regime_history.csv"
+    R["prev_state"], R["prev_date"] = ex.prev_state(out, R["date"].date())
     row = pd.DataFrame([dict(date=str(R["date"].date()), state=R["state"], pool_gap=round(R["pool_gap"], 4), tw_gap=round(R["tw_gap"], 4))])
     old = pd.read_csv(f) if f.exists() else pd.DataFrame()
     if len(old):
@@ -422,7 +472,8 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
         cell("ROE", pct(r.roe, 1), r.s_roe),
         cell("營收3年CAGR", pct(r.rev_cagr3, 0, True), r.s_rev_cagr3),
     ])
-    ind = f" · {html.escape(str(r.industry))}" if getattr(r, "industry", "") else ""
+    _i, _g = str(getattr(r, "industry", "") or ""), str(getattr(r, "group", "") or "")
+    ind = f" · {html.escape(_i)}" + (f" › <b>{html.escape(_g)}</b>" if _g else "") if _i else (f" · <b>{html.escape(_g)}</b>" if _g else "")
     return f"""<div class="card top"><div class="rk">第 {int(r.rank)} 名 · {role}</div>
 <div class="nm">{html.escape(str(r.name))}</div><div class="cd">{r.stock_id}{ind}</div>
 <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:8px"><div><div class="sc">{r.score:.0f}</div><div class="cd">綜合分(0-100)</div></div>
@@ -432,9 +483,12 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
 {''.join(f'<div class="warn">⚠ {x}</div>' for x in fl)}</div>"""
 
 
-def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None):
+def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html=""):
     top3, nxt = L.head(3), L.iloc[3:10]
-    ind_count = top3["industry"].value_counts().to_dict() if "industry" in L.columns else {}
+    ind_count = {}
+    for _c in ("industry", "group"):
+        if _c in L.columns:
+            ind_count.update(top3[_c][top3[_c] != ""].value_counts().to_dict())
     cards = "".join(pick_card(r, r.rev_yoy_series, r.px_series, ind_count) for r in top3.itertuples())
 
     # 換股指令
@@ -464,7 +518,7 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
         for r in top3.itertuples():
             rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">首次執行，分數 {r.score:.0f}</td></tr>'
         note = "尚無上期紀錄"
-    order = (f'<table><tr><th class="l">動作</th><th class="l">股票</th><th>入場日</th><th>入場價</th><th>最新價</th><th>持有報酬</th><th class="l">原因</th></tr>{rows}</table>'
+    order = (f'<div class="tw"><table><tr><th class="l">動作</th><th class="l">股票</th><th>入場日</th><th>入場價</th><th>最新價</th><th>持有報酬</th><th class="l">原因</th></tr>{rows}</table></div>'
              f'<div class="sub" style="margin-top:6px">{note}。操作時點：本報告出爐後的下一個交易日，三檔等權重（各 1/3）。更早的紀錄見下方「歷史換股紀錄」。</div>')
 
     # 前 10 名表
@@ -472,11 +526,11 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
         return f'class="c-{tier(sc)}"' if pd.notna(sc) else ""
     trs = ""
     for r in L.head(10).itertuples():
-        trs += (f'<tr><td class="l"><b>{int(r.rank)}</b> {r.stock_id} {html.escape(str(r.name))}</td><td><b>{r.score:.0f}</b></td><td>{stars(r.score)}</td>'
+        trs += (f'<tr><td class="l"><b>{int(r.rank)}</b> {r.stock_id} {html.escape(str(r.name))}<br><small style="color:#8a8473">{html.escape(str(getattr(r, "group", "") or getattr(r, "industry", "")))}</small></td><td><b>{r.score:.0f}</b></td><td>{stars(r.score)}</td>'
                 f'<td {c(0,r.r_s_yoy_3m)}>{r.r_s_yoy_3m:.0f}</td><td {c(0,r.r_g3)}>{r.r_g3:.0f}</td><td {c(0,r.r_g6)}>{r.r_g6:.0f}</td><td {c(0,r.r_mom)}>{r.r_mom if pd.notna(r.r_mom) else 0:.0f}</td>'
                 f'<td>{pct(r.yoy_3m,0,True)}</td><td>{pct(r.gm_ttm,1)}</td><td>{num(r.cfo_ni,2)}x</td><td>{num(r.pe,1) if pd.notna(r.pe) else "虧損"}</td><td>{pct(r.mom,0,True)}</td><td>{r.close:,.1f}</td><td>{num(r.val20/1e6,0)}</td></tr>')
-    table10 = ('<table><tr><th class="l">股票</th><th>綜合分</th><th>評等</th><th>營收加速<br><small>權重2</small></th><th>現金流</th><th>估值便宜</th><th>動能</th>'
-               '<th>近3月營收年增</th><th>毛利率</th><th>現金流/淨利</th><th>本益比</th><th>6月漲幅</th><th>收盤</th><th>20日均值(百萬)</th></tr>' + trs + '</table>'
+    table10 = ('<div class="tw"><table><tr><th class="l">股票</th><th>綜合分</th><th>評等</th><th>營收加速<br><small>權重2</small></th><th>現金流</th><th>估值便宜</th><th>動能</th>'
+               '<th>近3月營收年增</th><th>毛利率</th><th>現金流/淨利</th><th>本益比</th><th>6月漲幅</th><th>收盤</th><th>20日均值(百萬)</th></tr>' + trs + '</table></div>'
                '<div class="sub" style="margin-top:6px">第 4~10 名可作為備選：若前 3 名中有流動性不足或不想持有的標的，可由備選遞補（回測只驗證過嚴格取前 3 名）。</div>')
 
     ym = pd.Timestamp(last).strftime("%Y年%m月")
@@ -492,6 +546,7 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 {red_note}
 <h2>本月該買什麼</h2><div class="picks">{cards}</div>
 <h2>換股指令</h2>{order}
+{hold_html}
 <h2>前 10 名候選與關鍵數據</h2>{table10}
 
 <h2>歷史換股紀錄</h2>{hist_html}
@@ -521,6 +576,7 @@ def main():
     ap.add_argument("--token", default="")
     ap.add_argument("--no-fetch", action="store_true")
     ap.add_argument("--force", action="store_true", help="本月已出過報告也重做")
+    ap.add_argument("--holdings", default="holdings.csv", help="你的實際持股紀錄（可選）")
     ap.add_argument("--weekly", action="store_true", help="每週模式：平常只更新燈號；每月 11 日後第一次執行才出完整月報")
     a = ap.parse_args()
     cache, out = Path(a.cache), Path(a.out)
@@ -533,14 +589,20 @@ def main():
         import update_data
 
         rec_mode = today.day >= 11 and not (out / "history" / f"{ym}.html").exists()  # 本月月報還沒出 → 這次出完整月報
-        has_marker = idx_f.exists() and REG_START in idx_f.read_text(encoding="utf-8")
+        has_marker = idx_f.exists() and all(m in idx_f.read_text(encoding="utf-8") for m in (REG_START, ex.HOLD_START))
         if not a.no_fetch:
             update_data.update_all(cache, a.token, light=not rec_mode)
         if not rec_mode and has_marker:
-            R = regime_calc(light_adj(cache), cache)
+            adj_l, raw_l = light_adj(cache)
+            R = regime_calc(adj_l, cache)
+            regime_log(R, out)
             (out / "regime.html").write_text(regime_page(R), encoding="utf-8")
             regime_patch(idx_f, regime_html(R))
-            regime_log(R, out)
+            names_l = pd.read_csv(sg.csvpath(cache, "universe"), dtype={"stock_id": str}).set_index("stock_id")["name"].to_dict()
+            hd = ex.load_holdings(Path(a.holdings))
+            ex.holdings_patch(idx_f, ex.holdings_html(hd, raw_l, names_l, out, R["state"]))
+            tips = ex.holdings_calc(hd, raw_l, names_l, out, R["state"])[2]
+            ex.write_alert(out, R, tips)
             print(f"每週燈號更新：{R['date'].date()} {REG_META[R['state']][1]} 股池 {R['pool_gap']:+.1%} 大盤 {R['tw_gap']:+.1%}")
             return 0
         print("本次出完整月報" if rec_mode else "首頁尚無燈號區塊，改出完整頁（預覽）")
@@ -556,6 +618,9 @@ def main():
     P, L, last, px, raw, rep, adj = compute(cache)
     u = pd.read_csv(sg.csvpath(cache, "universe"), dtype={"stock_id": str}).set_index("stock_id")
     L["industry"] = L["stock_id"].map(u["industry"]).fillna("") if "industry" in u.columns else ""
+    gf = Path(__file__).resolve().parent / "groups.csv"  # 人工族群分類，可自行編輯
+    gm = pd.read_csv(gf, dtype={"stock_id": str}).set_index("stock_id")["group"] if gf.exists() else pd.Series(dtype=str)
+    L["group"] = L["stock_id"].map(gm).fillna("")
     L["name"] = L["stock_id"].map(u["name"]).fillna(L.get("name"))
 
     rv = pd.read_csv(sg.csvpath(cache, "month_revenue"), dtype={"stock_id": str})
@@ -591,7 +656,12 @@ def main():
                 perf_prev[sid] = dict(name=names.get(sid, ""), ret=adj[sid].iloc[-1] / adj[sid].iloc[a0] - 1,
                                       entry_date=raw.index[a0].strftime("%m/%d"), entry_px=raw[sid].iloc[a0],
                                       now_px=raw[sid].iloc[-1], now_date=raw.index[-1].strftime("%m/%d"))
-    hist_html = render_history(build_periods(sigs, raw, adj), names)
+    R = regime_calc(adj, cache)
+    regime_log(R, out)
+    periods = build_periods(sigs, raw, adj)
+    eq_html = ex.equity_html(periods, adj, R)
+    hist_html = (f"<h3 class=\"h3\">績效走勢</h3>{eq_html}<h3 class=\"h3\">每期明細</h3>" if eq_html else "") + render_history(periods, names)
+    hd = ex.load_holdings(Path(a.holdings))
 
     from update_data import expected_quarter
 
@@ -602,10 +672,10 @@ def main():
              f"（法定期限後才視為已知）；股價至 {lp.date()}")
     if lp.day < 11:
         fresh += "。<b>注意：訊號日早於 11 日，本期部分公司月營收尚未公布，這是預覽版</b>"
-    R = regime_calc(adj, cache)
-    regime_log(R, out)
     (out / "regime.html").write_text(regime_page(R), encoding="utf-8")
-    page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"])
+    L.drop(columns=["rev_yoy_series", "px_series"]).head(30)[["rank", "stock_id", "name", "score", "close", "yoy_3m", "gm_ttm", "cfo_ni", "pe", "mom", "val20"]].to_csv(out / "latest_top30.csv", index=False, encoding="utf-8-sig")
+    hold_html = ex.holdings_html(hd, raw, names, out, R["state"])
+    page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"], hold_html)
     (out / "index.html").write_text(page, encoding="utf-8")
     ymk = pd.Timestamp(last).strftime("%Y-%m")
     is_preview = pd.Timestamp(last).day < 11  # 預覽版只更新首頁，不寫入歷史，也不佔用當月名額
@@ -620,6 +690,8 @@ def main():
     if not is_preview:
         pd.concat([old, new], ignore_index=True).to_csv(hist_f, index=False, encoding="utf-8-sig")
     L.drop(columns=["rev_yoy_series", "px_series"]).head(30)[["rank", "stock_id", "name", "score", "close", "yoy_3m", "gm_ttm", "cfo_ni", "pe", "mom", "val20"]].to_csv(out / "latest_top30.csv", index=False, encoding="utf-8-sig")
+    tips = ex.holdings_calc(hd, raw, names, out, R["state"])[2]
+    ex.write_alert(out, R, tips, L.head(3), monthly=not is_preview)
     print(f"完成：{out/'index.html'}")
     print(L.head(10)[["rank", "stock_id", "name", "score", "close"]].round(1).to_string(index=False))
     return 0
