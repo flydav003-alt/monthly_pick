@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: monthly-pick
@@ -39,6 +40,24 @@ jobs:
             python monthly_pick.py --cache cache --out docs --token "$FINMIND_TOKEN" --force
           else
             python monthly_pick.py --cache cache --out docs --token "$FINMIND_TOKEN" --weekly
+          fi
+      - name: Summary and notify
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_APP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: |
+          [ -f docs/alert.md ] && cat docs/alert.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$(cat docs/alert_changed.txt 2>/dev/null)" = "1" ]; then
+            gh issue create --title "$(cat docs/alert_title.txt)" --body-file docs/alert.md || echo "issue 建立失敗（可忽略）"
+            python notify_mail.py || true
+            if [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then
+              curl -s "https://api.telegram.org/bot$TG_TOKEN/sendMessage" -d chat_id="$TG_CHAT" --data-urlencode "text@docs/alert.md" > /dev/null || true
+            fi
           fi
       - name: Commit results
         run: |
