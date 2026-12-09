@@ -89,6 +89,53 @@ def update_info(cache, token, interval):
     return u
 
 
+def sync_universe(cache, token, interval, xlsx=None):
+    """依 stocks.xlsx 同步名單：新代號 → 補抓完整歷史（財報、月營收；股價由 update_prices 一併抓）；
+    名單內已不存在的代號 → 從 cache 的 universe 移除（歷史資料保留但不再參與選股）。
+    stocks.xlsx 不存在或少於 300 檔（疑似誤傳）就不動。"""
+    u = rd(cache, "universe")
+    xlsx = Path(xlsx) if xlsx else Path(__file__).resolve().parent / "stocks.xlsx"
+    if not xlsx.exists():
+        return u
+    want = pd.read_excel(xlsx, dtype=str)
+    want["stock_id"] = want["stock_id"].astype(str).str.strip()
+    want = want.drop_duplicates("stock_id")
+    if len(want) < 300:
+        print(f"stocks.xlsx 只有 {len(want)} 檔，疑似誤傳，名單同步略過")
+        return u
+    ids = set(want["stock_id"])
+    have = set(u["stock_id"])
+    new = [x for x in want["stock_id"] if x not in have]
+    gone = sorted(have - ids)
+    if not new and not gone:
+        return u
+    print(f"名單同步：新增 {len(new)} 檔 {new[:10]}，移除 {len(gone)} 檔 {gone[:10]}")
+    if new:
+        nm = want.set_index("stock_id")["name"]
+        for sid in new:
+            for k, ds in FIN.items():
+                df = finmind(ds, {"data_id": sid, "start_date": KEEP_FROM_FIN}, token, interval)
+                if len(df):
+                    df = df[~df["type"].astype(str).str.endswith("_per")]
+                    df["stock_id"] = sid
+                    cur = rd(cache, k)
+                    cur = pd.concat([cur[cur["stock_id"] != sid], df[["date", "stock_id", "type", "value"]]], ignore_index=True)
+                    wr(cache, k, cur)
+            rv = finmind("TaiwanStockMonthRevenue", {"data_id": sid, "start_date": KEEP_FROM_REV}, token, interval)
+            if len(rv):
+                rv["stock_id"] = sid
+                cur = rd(cache, "month_revenue")
+                cur = pd.concat([cur[cur["stock_id"] != sid], rv[["stock_id", "revenue_year", "revenue_month", "revenue"]]], ignore_index=True)
+                wr(cache, "month_revenue", cur)
+        add = pd.DataFrame({"stock_id": new, "name": [nm[x] for x in new], "industry": "", "market": ""})
+        u = pd.concat([u, add], ignore_index=True)
+    if gone:
+        u = u[~u["stock_id"].isin(gone)]
+    wr(cache, "universe", u)
+    Path("sync_changed.txt").write_text("1")  # 讓 workflow 知道 cache 有變、要一起提交
+    return u
+
+
 def update_prices(cache, u):
     old = rd(cache, "prices")
     parts = []
@@ -181,6 +228,7 @@ def update_all(cache: Path, token: str, today=None, per_hour=0, light=False):
     today = pd.Timestamp(today or pd.Timestamp.now(tz="Asia/Taipei").date())
     interval = 3600.0 / (per_hour or (580 if token else 290))
     u = rd(cache, "universe") if light else update_info(cache, token, interval)
+    u = sync_universe(cache, token, interval)
     update_prices(cache, u)
     update_benchmark(cache)
     newest = pd.to_datetime(rd(cache, "prices")["date"]).max()
