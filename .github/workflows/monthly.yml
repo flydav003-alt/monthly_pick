@@ -12,9 +12,6 @@ on:
       force:
         description: "強制重做完整月報（會覆蓋本月紀錄）(true/false)"
         default: "false"
-      test_mail:
-        description: "只寄一封測試信確認 Email 設定（不跑選股）(true/false)"
-        default: "false"
 
 permissions:
   contents: write
@@ -35,15 +32,7 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: pip install -r requirements.txt
-      - name: Test mail
-        if: github.event.inputs.test_mail == 'true'
-        env:
-          MAIL_USER: ${{ secrets.MAIL_USER }}
-          MAIL_APP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
-          MAIL_TO: ${{ secrets.MAIL_TO }}
-        run: python notify_mail.py --test
       - name: Run weekly (light) or monthly (full)
-        if: github.event.inputs.test_mail != 'true'
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: |
@@ -53,7 +42,7 @@ jobs:
             python monthly_pick.py --cache cache --out docs --token "$FINMIND_TOKEN" --weekly
           fi
       - name: Summary and notify
-        if: success() && github.event.inputs.test_mail != 'true'
+        if: success()
         env:
           GH_TOKEN: ${{ github.token }}
           TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
