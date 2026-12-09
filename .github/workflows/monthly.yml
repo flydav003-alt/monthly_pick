@@ -12,6 +12,9 @@ on:
       force:
         description: "強制重做完整月報（會覆蓋本月紀錄）(true/false)"
         default: "false"
+      test_mail:
+        description: "只寄一封測試信確認 Email 設定（不跑選股）(true/false)"
+        default: "false"
 
 permissions:
   contents: write
@@ -32,7 +35,15 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: pip install -r requirements.txt
+      - name: Test mail
+        if: github.event.inputs.test_mail == 'true'
+        env:
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_APP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: python notify_mail.py --test
       - name: Run weekly (light) or monthly (full)
+        if: github.event.inputs.test_mail != 'true'
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: |
@@ -42,7 +53,7 @@ jobs:
             python monthly_pick.py --cache cache --out docs --token "$FINMIND_TOKEN" --weekly
           fi
       - name: Summary and notify
-        if: success()
+        if: success() && github.event.inputs.test_mail != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -65,7 +76,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A docs
           # 只有出了新的月報才提交 cache（避免每週都把 18MB 資料庫寫進版本歷史）
-          if git status --porcelain docs/history | grep -q .; then git add -A cache; fi
+          if git status --porcelain docs/history | grep -q . || [ -f sync_changed.txt ]; then git add -A cache; fi
           git diff --cached --quiet && echo "no changes" || (git commit -m "weekly update $(date +%Y-%m-%d)" && git push)
       - name: Notify on failure
         if: failure()
