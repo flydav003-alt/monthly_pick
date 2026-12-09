@@ -465,7 +465,7 @@ def block_patch(index_f: Path, start: str, end: str, block: str):
 HERO_START, HERO_END = "<!--HERO-->", "<!--/HERO-->"
 MON_START, MON_END = "<!--MON-->", "<!--/MON-->"
 ARCH_START, ARCH_END = "<!--ARCH-->", "<!--/ARCH-->"
-BT_MDD = -0.45  # 回測加燈號後的最大回落
+BT_MDD = -0.47  # 回測加燈號後的最大回落（476 檔名單）
 
 
 def today_taipei():
@@ -576,7 +576,7 @@ def monitor_calc(trades, adj, R, since):
 
     if n >= 100:
         checks.append(("近 6 個月相對股池", f"{gap*100:+.1f} 個百分點", "落後 15 點注意、30 點警示", lvl(gap, -0.15, -0.30)))
-    checks.append(("自高點最大回落", f"{mdd*100:.1f}%", "−36% 注意、−45%（回測極值）警示", lvl(mdd, -0.36, -0.45)))
+    checks.append(("自高點最大回落", f"{mdd*100:.1f}%", "−37% 注意、−47%（回測極值）警示", lvl(mdd, -0.37, -0.47)))
     if wr is not None:
         checks.append(("近 12 筆勝率", f"{wr:.0%}", "<40% 注意、<30% 警示（回測約 63%）", lvl(wr, 0.40, 0.30)))
     if len(m) >= 3:
@@ -589,7 +589,7 @@ def monitor_calc(trades, adj, R, since):
 def monitor_html(mon):
     if mon.get("since") is None:
         body = ('<div class="box">尚無實盤紀錄。第一次出月報（每月 11 日後）之後，這裡會開始追蹤<b>從那天起</b>的模擬倉位績效，並與回測預期比對：'
-                '是否落後股池、回撤是否逼近回測極值（−45%）、近 12 筆勝率、連續虧損月數。回測期間的模擬紀錄不計入，因為那是選策略時已看過的資料。</div>')
+                '是否落後股池、回撤是否逼近回測極值（−47%）、近 12 筆勝率、連續虧損月數。回測期間的模擬紀錄不計入，因為那是選策略時已看過的資料。</div>')
         return f"{MON_START}<h2>實盤追蹤（是否偏離回測）</h2>{body}{MON_END}"
     if "eq" not in mon:
         return f'{MON_START}<h2>實盤追蹤（是否偏離回測）</h2><div class="box">自 {pd.Timestamp(mon["since"]).date()} 起累積中（資料還不到 5 個交易日）。</div>{MON_END}'
@@ -606,4 +606,4 @@ def monitor_html(mon):
     return (f'{MON_START}<h2>實盤追蹤（是否偏離回測）</h2><div class="chg {col}"><b>{mon["label"]}</b>　自 {pd.Timestamp(mon["since"]).date()} 起 {mon["n"]} 個交易日：策略 <b class="{_cls(mon["cum"])}">{mon["cum"]*100:+.1f}%</b>，同期股池 {mon["pcum"]*100:+.1f}%。</div>'
             f'<div class="tw"><table><tr><th class="l">檢查項目</th><th>目前</th><th class="l">門檻</th><th>狀態</th></tr>{rows}</table></div>'
             f'<div class="card" style="margin-top:10px;padding:10px 14px"><div class="cd"><span class="dot" style="background:#1f6fa8"></span>策略模擬淨值　<span class="dot" style="background:#9a9384"></span>股池等權（同期）</div>{svg}</div>'
-            f'<div class="sub" style="margin-top:6px">回測參考：加燈號（進場確認 2 天）年化約 68%（事後挑選，合理預期 25~35%）、最大回落約 −45%。這是模擬倉位（收盤價成交、已扣估算成本），不是你的真實帳戶；時間越短，數字越不可靠。</div>{MON_END}')
+            f'<div class="sub" style="margin-top:6px">回測參考：加燈號（進場確認 2 天）年化約 68%（名單為事後挑選，合理預期約 15~30%）、最大回落約 −47%。這是模擬倉位（收盤價成交、已扣估算成本），不是你的真實帳戶；時間越短，數字越不可靠。</div>{MON_END}')
