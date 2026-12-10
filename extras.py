@@ -221,6 +221,11 @@ def _daily_equity(periods, adj, hold):
     turn = pd.Series(0.0, index=idx)
     prev = set()
     first = None
+    dret = adj.pct_change(fill_method=None)
+    pool_r = dret.where(dret.abs() < 0.25).mean(axis=1).fillna(0).values
+    prc = pd.Series(0.0, index=idx)      # 含暴跌出場的逐日報酬
+    turn_c = pd.Series(0.0, index=idx)
+    prev_c = set()
     for p in periods:
         sids = [r["sid"] for r in p["rows"] if r["sid"] in adj.columns]
         if not sids:
@@ -230,6 +235,24 @@ def _daily_equity(periods, adj, hold):
             continue
         path = (adj.iloc[a:b + 1][sids] / adj.iloc[a][sids]).mean(axis=1)
         pr.iloc[a + 1:b + 1] = path.pct_change().fillna(0).values[1:]
+        # 新策略：同一期持股套用「單日跌 8%（排除股池當日平均跌逾 3%）→ 隔 3 個交易日收盤賣出、本期不買回」
+        P = (adj.iloc[a:b + 1][sids] / adj.iloc[a][sids]).ffill()
+        okd = pool_r[a:b + 1] > CRASH_MKT
+        paths, stopped = [], set()
+        for sid in sids:
+            v = P[sid].values.copy()
+            d = np.r_[0.0, v[1:] / v[:-1] - 1]
+            hit = np.where((d <= CRASH_DROP) & okd)[0]
+            hit = hit[hit > 0]
+            if len(hit):
+                x = min(int(hit[0]) + CRASH_DELAY, len(v) - 1)
+                v[x:] = v[x] * (1 - SELL)
+                stopped.add(sid)
+            paths.append(v)
+        pc = pd.Series(np.mean(paths, axis=0))
+        prc.iloc[a + 1:b + 1] = pc.pct_change().fillna(0).values[1:]
+        turn_c.iloc[a] = len(set(sids) - prev_c) / max(len(sids), 1)
+        prev_c = set(sids) - stopped
         reb.iloc[a] = True
         turn.iloc[a] = len(set(sids) - prev) / max(len(sids), 1)
         prev = set(sids)
@@ -238,74 +261,95 @@ def _daily_equity(periods, adj, hold):
         return None
     last = idx.get_loc(periods[-1]["b"])
     pr, reb, turn = pr.iloc[first:last + 1], reb.iloc[first:last + 1], turn.iloc[first:last + 1]
+    prc, turn_c = prc.iloc[first:last + 1], turn_c.iloc[first:last + 1]
     h = hold.reindex(pr.index).ffill().fillna(1.0)
 
-    def run(e):
+    def run(e, pr=pr, turn=turn):
         e = e.shift(1).fillna(1.0)
         de = e.diff().fillna(0)
         cost = (-de.clip(upper=0)) * SELL + de.clip(lower=0) * BUY + reb.shift(1).fillna(False) * turn.shift(1).fillna(0) * e * (BUY + SELL)
         return 100 * (1 + pr * e - cost).cumprod()
 
-    return run(pd.Series(1.0, index=pr.index)), run(h.astype(float)), h
+    return run(pd.Series(1.0, index=pr.index)), run(h.astype(float)), h, run(h.astype(float), prc, turn_c)
 
 
 def _mdd(s):
     return float((s / s.cummax() - 1).min())
 
 
+_EQ_JS = r"""
+(function(){
+var D=__JSON__, root=document.getElementById('__ID__');
+if(!root||!D.d.length)return;
+var W=720,H=310,pl=8,pr=10,pt=16,pb=24,N=D.d.length,i0=0,i1=N-1,S=D.s,K=S.length;
+var svg=root.querySelector('svg'),tip=root.querySelector('.eqtip'),cards=root.querySelector('.eqcards'),info=root.querySelector('.eqinfo');
+var NS='http://www.w3.org/2000/svg',drag=null;
+function up(v){return v>=0?'#c0392b':'#2e7d32'}
+function pc(v,d){return (v>=0?'+':'')+(v*100).toFixed(d||0)+'%'}
+function X(i){return pl+(i-i0)/Math.max(i1-i0,1)*(W-pl-pr)}
+function stat(k){var b=S[k][i0],mx=100,dd=0,v;for(var i=i0;i<=i1;i++){v=S[k][i]/b*100;if(v>mx)mx=v;if(v/mx-1<dd)dd=v/mx-1}
+ var tot=S[k][i1]/b-1,yrs=(i1-i0)/252,ann=yrs>0.3?Math.pow(1+tot,1/yrs)-1:null;return {tot:tot,ann:ann,dd:dd}}
+function draw(){
+ var lo=1e9,hi=-1e9,k,i,v,html='';
+ for(k=0;k<K;k++){var b=S[k][i0];for(i=i0;i<=i1;i++){v=S[k][i]/b*100;if(v<lo)lo=v;if(v>hi)hi=v}}
+ lo=lo*0.97;hi=hi*1.03;
+ function Y(v){return H-pb-(v-lo)/(hi-lo)*(H-pt-pb)}
+ var j=i0;while(j<=i1){if(D.h[j]==0){var e=j;while(e<=i1&&D.h[e]==0)e++;html+='<rect x="'+X(j).toFixed(1)+'" y="'+pt+'" width="'+Math.max(X(Math.min(e,i1))-X(j),1).toFixed(1)+'" height="'+(H-pt-pb)+'" fill="#c0392b" opacity=".09"/>';j=e}else j++}
+ for(var g=1;g<4;g++){var gv=lo+(hi-lo)*g/4;html+='<line x1="'+pl+'" x2="'+(W-pr)+'" y1="'+Y(gv).toFixed(1)+'" y2="'+Y(gv).toFixed(1)+'" stroke="#eadfc6"/><text x="'+(pl+2)+'" y="'+(Y(gv)-3).toFixed(1)+'" font-size="10" fill="#a89f88">'+gv.toFixed(0)+'</text>'}
+ var n=i1-i0,lastKey='';
+ for(i=i0;i<=i1;i++){var dt=D.d[i],key=n>400?dt.slice(0,4):dt.slice(0,7);if(key!==lastKey){lastKey=key;if(i>i0+2||i===i0){html+='<line x1="'+X(i).toFixed(1)+'" x2="'+X(i).toFixed(1)+'" y1="'+(H-pb)+'" y2="'+(H-pb+4)+'" stroke="#c9bd9f"/><text x="'+(X(i)+2).toFixed(1)+'" y="'+(H-8)+'" font-size="10" fill="#a89f88">'+(n>400?dt.slice(0,4):dt.slice(2,7).replace('-','/'))+'</text>'}}}
+ var step=Math.max(1,Math.floor((i1-i0)/900));
+ for(k=K-1;k>=0;k--){var b2=S[k][i0],pts=[];for(i=i0;i<=i1;i+=step)pts.push(X(i).toFixed(1)+','+Y(S[k][i]/b2*100).toFixed(1));
+  var last=S[k][i1]/b2*100;if((i1-i0)%step)pts.push(X(i1).toFixed(1)+','+Y(last).toFixed(1));
+  html+='<polyline fill="none" stroke="'+D.c[k]+'" stroke-width="'+D.w[k]+'" '+(D.dash[k]?'stroke-dasharray="4 3" ':'')+'stroke-linejoin="round" points="'+pts.join(' ')+'"/>'}
+ svg.innerHTML=html+'<rect id="eqsel" y="'+pt+'" height="'+(H-pt-pb)+'" fill="#1f6fa8" opacity=".15" style="display:none"/><line id="eqcur" y1="'+pt+'" y2="'+(H-pb)+'" stroke="#8a8473" stroke-dasharray="2 2" style="display:none"/>';
+ var ch='';for(k=0;k<K;k++){var st=stat(k);ch+='<div class="card"><div class="cd"><span class="dot" style="background:'+D.c[k]+'"></span>'+D.n[k]+'</div><div class="sc" style="font-size:25px;color:'+up(st.tot)+'">'+pc(st.tot)+'</div><div class="cd">'+(st.ann===null?'區間太短不算年化':'年化 '+pc(st.ann))+' · 最大回落 <b style="color:#2e7d32">'+(st.dd*100).toFixed(0)+'%</b></div></div>'}
+ cards.innerHTML=ch;
+ info.innerHTML='檢視區間 <b>'+D.d[i0]+' ~ '+D.d[i1]+'</b>（約 '+((i1-i0)/252).toFixed(1)+' 年，共 '+(i1-i0+1)+' 個交易日）；圖中淨值已重設為區間起點 = 100。'
+}
+function idxAt(ev){var r=svg.getBoundingClientRect(),x=(ev.clientX-r.left)/r.width*W;var i=Math.round(i0+(x-pl)/(W-pl-pr)*(i1-i0));return Math.max(i0,Math.min(i1,i))}
+svg.addEventListener('pointerdown',function(ev){drag={a:idxAt(ev),b:idxAt(ev)};svg.setPointerCapture(ev.pointerId);tip.style.display='none'});
+svg.addEventListener('pointermove',function(ev){var i=idxAt(ev),cur=svg.querySelector('#eqcur'),sel=svg.querySelector('#eqsel');
+ if(drag){drag.b=i;var x0=X(Math.min(drag.a,drag.b)),x1=X(Math.max(drag.a,drag.b));sel.style.display='';sel.setAttribute('x',x0);sel.setAttribute('width',Math.max(x1-x0,1));return}
+ cur.style.display='';cur.setAttribute('x1',X(i));cur.setAttribute('x2',X(i));
+ var t='<b>'+D.d[i]+'</b>'+(D.h[i]==0?' <span style="color:#c0392b">紅燈空手</span>':'');for(var k=0;k<K;k++){t+='<br><span style="color:'+D.c[k]+'">●</span> '+D.n[k]+' '+(S[k][i]/S[k][i0]*100).toFixed(1)}
+ tip.innerHTML=t;tip.style.display='block';var r=svg.getBoundingClientRect(),px=(X(i)/W)*r.width;tip.style.left=(px>r.width*0.6?px-tip.offsetWidth-10:px+10)+'px'});
+svg.addEventListener('pointerleave',function(){tip.style.display='none';var c=svg.querySelector('#eqcur');if(c)c.style.display='none'});
+svg.addEventListener('pointerup',function(){if(!drag)return;var a=Math.min(drag.a,drag.b),b=Math.max(drag.a,drag.b);drag=null;if(b-a>=5){i0=a;i1=b}draw()});
+function setBack(days){i1=N-1;i0=days?Math.max(0,N-1-days):0;draw()}
+var btns=root.querySelectorAll('button[data-d]');for(var q=0;q<btns.length;q++)btns[q].addEventListener('click',function(){setBack(+this.getAttribute('data-d'))});
+draw();
+})();
+"""
+
+
 def equity_html(periods, adj, R):
     out = _daily_equity([p for p in periods if p["rows"]], adj, R["hold"])
     if out is None:
         return ""
-    base, filt, h = out
-    tw = R["tw"].reindex(base.index).ffill()
-    tw = 100 * tw / tw.iloc[0]
-    w, hgt, pl, pr_, pt, pb = 720, 290, 8, 8, 26, 24
-    lo, hi = min(base.min(), filt.min(), tw.min()) * 0.97, max(base.max(), filt.max(), tw.max()) * 1.03
-    X = lambda i: pl + i / (len(base) - 1) * (w - pl - pr_)
-    Y = lambda v: hgt - pb - (v - lo) / (hi - lo) * (hgt - pt - pb)
-    line = lambda s, col, wd, dash="": f'<polyline fill="none" stroke="{col}" stroke-width="{wd}" {dash} stroke-linejoin="round" points="' + " ".join(f"{X(i):.1f},{Y(v):.1f}" for i, v in enumerate(s.values)) + '"/>'
-    # 紅燈（空手）期間的底色
-    shade, i, n = "", 0, len(h)
-    hv = h.values
-    while i < n:
-        if hv[i] == 0:
-            j = i
-            while j < n and hv[j] == 0:
-                j += 1
-            shade += f'<rect x="{X(i):.1f}" y="{pt}" width="{max(X(min(j, n-1)) - X(i), 1):.1f}" height="{hgt-pt-pb}" fill="#c0392b" opacity=".09"/>'
-            i = j
-        else:
-            i += 1
-    grid = "".join(f'<line x1="{pl}" x2="{w-pr_}" y1="{Y(v):.1f}" y2="{Y(v):.1f}" stroke="#eadfc6" stroke-width="1"/><text x="{pl+2}" y="{Y(v)-3:.1f}" font-size="10" fill="#a89f88">{v:.0f}</text>'
-                   for v in np.linspace(lo, hi, 5)[1:-1])
-    # 實際記錄起點
-    act = [p for p in periods if p["src"] == "實際記錄" and p["a"] in base.index]
-    vline = ""
-    if act:
-        k = base.index.get_loc(act[0]["a"])
-        vline = (f'<line x1="{X(k):.1f}" x2="{X(k):.1f}" y1="{pt}" y2="{hgt-pb}" stroke="#8a6d1f" stroke-dasharray="3 3"/>'
-                 f'<text x="{X(k)+4:.1f}" y="{pt+10}" font-size="10.5" fill="#8a6d1f">實際記錄起</text>')
-    ends = "".join(f'<text x="{w-pr_-2}" y="{Y(s.iloc[-1])-6:.1f}" font-size="11.5" font-weight="700" fill="{c}" text-anchor="end">{s.iloc[-1]-100:+.0f}%</text>'
-                   for s, c in ((base, "#8a6d1f"), (filt, "#1f6fa8")) )
-    axis = (f'<text x="{pl}" y="{hgt-6}" font-size="10" fill="#a89f88">{base.index[0].strftime("%Y/%m")}</text>'
-            f'<text x="{w-pr_}" y="{hgt-6}" font-size="10" fill="#a89f88" text-anchor="end">{base.index[-1].strftime("%Y/%m")}</text>')
-    svg = (f'<svg viewBox="0 0 {w} {hgt}" width="100%" style="display:block">{shade}{grid}{axis}{vline}'
-           f'{line(tw, "#9a9384", 1.6, DASH)}{line(base, "#8a6d1f", 2.2)}{line(filt, "#1f6fa8", 2.4)}{ends}</svg>')
-    yrs = (base.index[-1] - base.index[0]).days / 365.25
-
-    def card(nm, s, col, note=""):
-        cg = (s.iloc[-1] / 100) ** (1 / yrs) - 1 if yrs > 0.3 else np.nan
-        return (f'<div class="card"><div class="cd"><span class="dot" style="background:{col}"></span>{nm}</div><div class="sc {_cls(s.iloc[-1]-100)}" style="font-size:26px">{s.iloc[-1]/100-1:+.0%}</div>'
-                f'<div class="cd">年化 {_p(cg,0)} · 最大回落 <b class="dn">{_mdd(s):.0%}</b>{note}</div></div>')
-
-    exp = (h.shift(1).fillna(1) > 0).mean()
-    cards = (f'<div class="picks stat3" style="grid-template-columns:repeat(3,1fr);margin:12px 0">{card("規則 B 原版（不看燈號）", base, "#8a6d1f")}'
-             f'{card("規則 B ＋ 趨勢燈號", filt, "#1f6fa8", f" · 持股時間 {exp:.0%}")}{card("加權指數（買進持有）", tw, "#9a9384")}</div>')
-    note = ('<div class="sub">淨值起點 = 100，已扣估算手續費與證交稅（每次換股約 0.6%）；粉紅底色 = 燈號紅燈（空手）期間，以收盤判斷、隔日生效。'
-            f'期間 {base.index[0].date()} ~ {base.index[-1].date()}，約 {yrs:.1f} 年，<b>多數為回測模擬</b>，且期間短，只能看相對表現，年化數字僅供參考。</div>')
-    return (f'<div class="card" style="padding:12px 14px"><div class="cd" style="margin-bottom:4px"><b>淨值走勢</b>（起點 100）　'
-            f'<span class="dot" style="background:#8a6d1f"></span>原版　<span class="dot" style="background:#1f6fa8"></span>加燈號　<span class="dot" style="background:#9a9384"></span>大盤</div>{svg}</div>{cards}{note}')
+    base, filt, h, crash = out
+    tw = R["tw"].reindex(base.index).ffill().bfill()
+    if len(base) < 30:
+        return ""
+    data = dict(
+        d=[x.strftime("%Y-%m-%d") for x in base.index],
+        s=[[round(float(v), 2) for v in x.values] for x in (base, filt, crash, tw)],
+        h=[int(v > 0) for v in h.shift(1).fillna(1).values],
+        n=["規則 B 原版（不看燈號）", "規則 B ＋ 趨勢燈號", "規則 B ＋ 燈號 ＋ 暴跌出場（新策略）", "加權指數（買進持有）"],
+        c=["#8a6d1f", "#1f6fa8", "#7b3fa0", "#9a9384"], w=[1.8, 1.8, 2.8, 1.4], dash=[0, 0, 0, 1])
+    uid = "eq" + base.index[-1].strftime("%y%m%d")
+    js = _EQ_JS.replace("__JSON__", json.dumps(data, separators=(",", ":"))).replace("__ID__", uid)
+    bt = 'style="border:1px solid #d9cfb8;background:#fffdf8;border-radius:16px;padding:3px 12px;font-size:12.5px;cursor:pointer;color:#6b5a30;margin-right:6px"'
+    ctrl = "".join(f'<button type="button" data-d="{d}" {bt}>{t}</button>' for t, d in (("全部", 0), ("近 3 年", 756), ("近 2 年", 504), ("近 1 年", 252), ("近 6 個月", 126), ("近 3 個月", 63)))
+    note = ('<div class="sub">淨值已扣估算手續費與證交稅；粉紅底色 = 燈號紅燈（空手）期間，以收盤判斷、隔日生效。<b>紫線是目前實際採用的新策略</b>'
+            '（燈號＋持股單日跌 8% 以上、隔 3 個交易日收盤賣出、該期不買回）。期間多數為回測模擬，且期間短，只能看相對表現，年化數字僅供參考。</div>')
+    return (f'<div id="{uid}"><div class="card" style="padding:12px 14px;position:relative"><div class="cd" style="margin-bottom:6px"><b>淨值走勢</b>　<span style="font-size:12.5px;color:#6b5a30">'
+            f'<b>在圖上按住拖曳框選一段時間，就會放大只看那一段</b>（手機也可以橫向拖曳）；滑過圖上任一天會顯示當天各線數值。</span></div>'
+            f'<div style="margin-bottom:6px">{ctrl}</div>'
+            f'<svg viewBox="0 0 720 310" width="100%" style="display:block;cursor:crosshair;touch-action:pan-y;user-select:none"></svg>'
+            f'<div class="eqtip" style="display:none;position:absolute;top:70px;background:#fffdf8;border:1px solid #d9cfb8;border-radius:8px;padding:6px 10px;font-size:12px;line-height:1.5;pointer-events:none;box-shadow:0 2px 6px rgba(0,0,0,.12);z-index:3"></div>'
+            f'</div><div class="eqinfo sub" style="margin:8px 0 4px"></div>'
+            f'<div class="eqcards picks" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr));margin:8px 0"></div>{note}<script>{js}</script></div>')
 
 
 # ───────────────────────── 4. 策略自動模擬倉位（燈號進出場） ─────────────────────────
@@ -497,7 +541,7 @@ def block_patch(index_f: Path, start: str, end: str, block: str):
 HERO_START, HERO_END = "<!--HERO-->", "<!--/HERO-->"
 MON_START, MON_END = "<!--MON-->", "<!--/MON-->"
 ARCH_START, ARCH_END = "<!--ARCH-->", "<!--/ARCH-->"
-BT_MDD = -0.47  # 回測加燈號後的最大回落（476 檔名單）
+BT_MDD = -0.32  # 回測：加燈號＋暴跌出場後的最大回落（476 檔名單）
 
 
 def today_taipei():
@@ -621,7 +665,7 @@ def monitor_calc(trades, adj, R, since):
 
     if n >= 100:
         checks.append(("近 6 個月相對股池", f"{gap*100:+.1f} 個百分點", "落後 15 點注意、30 點警示", lvl(gap, -0.15, -0.30)))
-    checks.append(("自高點最大回落", f"{mdd*100:.1f}%", "−37% 注意、−47%（回測極值）警示", lvl(mdd, -0.37, -0.47)))
+    checks.append(("自高點最大回落", f"{mdd*100:.1f}%", "−25% 注意、−32%（回測極值）警示", lvl(mdd, -0.25, -0.32)))
     if wr is not None:
         checks.append(("近 12 筆勝率", f"{wr:.0%}", "<40% 注意、<30% 警示（回測約 63%）", lvl(wr, 0.40, 0.30)))
     if len(m) >= 3:
@@ -634,7 +678,7 @@ def monitor_calc(trades, adj, R, since):
 def monitor_html(mon):
     if mon.get("since") is None:
         body = ('<div class="box">尚無實盤紀錄。第一次出月報（每月 11 日後）之後，這裡會開始追蹤<b>從那天起</b>的模擬倉位績效，並與回測預期比對：'
-                '是否落後股池、回撤是否逼近回測極值（−47%）、近 12 筆勝率、連續虧損月數。回測期間的模擬紀錄不計入，因為那是選策略時已看過的資料。</div>')
+                '是否落後股池、回撤是否逼近回測極值（−32%）、近 12 筆勝率、連續虧損月數。回測期間的模擬紀錄不計入，因為那是選策略時已看過的資料。</div>')
         return f"{MON_START}<h2>實盤追蹤（是否偏離回測）</h2>{body}{MON_END}"
     if "eq" not in mon:
         return f'{MON_START}<h2>實盤追蹤（是否偏離回測）</h2><div class="box">自 {pd.Timestamp(mon["since"]).date()} 起累積中（資料還不到 5 個交易日）。</div>{MON_END}'
@@ -651,4 +695,4 @@ def monitor_html(mon):
     return (f'{MON_START}<h2>實盤追蹤（是否偏離回測）</h2><div class="chg {col}"><b>{mon["label"]}</b>　自 {pd.Timestamp(mon["since"]).date()} 起 {mon["n"]} 個交易日：策略 <b class="{_cls(mon["cum"])}">{mon["cum"]*100:+.1f}%</b>，同期股池 {mon["pcum"]*100:+.1f}%。</div>'
             f'<div class="tw"><table><tr><th class="l">檢查項目</th><th>目前</th><th class="l">門檻</th><th>狀態</th></tr>{rows}</table></div>'
             f'<div class="card" style="margin-top:10px;padding:10px 14px"><div class="cd"><span class="dot" style="background:#1f6fa8"></span>策略模擬淨值　<span class="dot" style="background:#9a9384"></span>股池等權（同期）</div>{svg}</div>'
-            f'<div class="sub" style="margin-top:6px">回測參考：加燈號（進場確認 2 天）＋單股暴跌出場，年化約 64%、最大回落約 −32%（燈號單獨約 68%／−47%；暴跌出場主要是降低回落，名單與參數皆為事後調整，數字偏樂觀，合理預期約 15~30%）。這是模擬倉位（收盤價成交、已扣估算成本），不是你的真實帳戶；時間越短，數字越不可靠。</div>{MON_END}')
+            f'<div class="sub" style="margin-top:6px">這裡追蹤的是<b>含暴跌出場規則的新策略</b>（持有個股單日跌 8% 以上、隔 3 個交易日收盤賣出；排除股池當日平均跌逾 3% 的日子），下列勝率、落後股池、回撤都已包含止損。回測參考：加燈號（進場確認 2 天）＋單股暴跌出場，年化約 64%、最大回落約 −32%（燈號單獨約 68%／−47%；暴跌出場主要是降低回落，名單與參數皆為事後調整，數字偏樂觀，合理預期約 15~30%）。這是模擬倉位（收盤價成交、已扣估算成本），不是你的真實帳戶；時間越短，數字越不可靠。</div>{MON_END}')

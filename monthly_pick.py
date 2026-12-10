@@ -543,16 +543,28 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
         # 以「策略模擬持倉」（照燈號進出）為準，而不是假設每月都進場
         prev = pd.DataFrame({"stock_id": [t["sid"] for t in sim_open]}) if sim_open else None
         perf_prev = {t["sid"]: dict(name=t["name"], ret=t["ret"], entry_date=t["entry_date"].strftime("%m/%d"), entry_px=t["entry_px"],
-                                    now_px=t["exit_px"], now_date=t["exit_date"].strftime("%m/%d")) for t in sim_open}
+                                    now_px=t["exit_px"], now_date=t["exit_date"].strftime("%m/%d"),
+                                    crash=(t["reason_out"] if t.get("crash_trig") is not None else "")) for t in sim_open}
         prev_src = "策略模擬"
     if prev is not None:
         prev_ids = list(prev["stock_id"])
         for sid in prev_ids:
             if sid not in cur:
                 pr = info(sid)
+                if pr.get("crash"):
+                    rows += (f'<tr><td class="l sell">賣出</td><td class="l">{sid} {html.escape(str(pr.get("name","")))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
+                             f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td>'
+                             f'<td class="l"><b class="sell">⚠ 暴跌出場</b>：{pr["crash"]}</td></tr>')
+                    continue
                 rows += (f'<tr><td class="l sell">賣出</td><td class="l">{sid} {html.escape(str(pr.get("name","")))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
                          f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">不在本月前 3 名，下一個交易日賣出</td></tr>')
         for r in top3.itertuples():
+            if r.stock_id in prev_ids and info(r.stock_id).get("crash"):
+                pr = info(r.stock_id)
+                rows += (f'<tr><td class="l sell">賣出</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
+                         f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td>'
+                         f'<td class="l"><b class="sell">⚠ 暴跌出場</b>：{pr["crash"]}（雖仍在前 3 名，但依規則不續抱）</td></tr>')
+                continue
             if r.stock_id in prev_ids:
                 pr = info(r.stock_id)
                 rows += (f'<tr><td class="l hold">續抱</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
@@ -566,7 +578,7 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
             rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">首次執行，分數 {r.score:.0f}</td></tr>'
         note = "尚無上期紀錄"
     order = (f'<div class="tw"><table><tr><th class="l">動作</th><th class="l">股票</th><th>入場日</th><th>入場價</th><th>最新價</th><th>持有報酬</th><th class="l">原因</th></tr>{rows}</table></div>'
-             f'<div class="sub" style="margin-top:6px">{note}。操作時點：本報告出爐後的下一個交易日，三檔等權重（各 1/3）。更早的紀錄見下方「歷史換股紀錄」。</div>')
+             f'<div class="sub" style="margin-top:6px">{note}。操作時點：本報告出爐後的下一個交易日，三檔等權重（各 1/3）。持有期間若個股單日跌 8% 以上（股池當日平均跌逾 3% 不算），第 3 個交易日收盤賣出、該期不買回，這種賣出會在「策略模擬持倉」與通知顯示。更早的紀錄見下方「歷史換股紀錄」。</div>')
 
     if sim_open is not None and not light_on:
         why = "燈號紅燈（股池與大盤都跌破 120 日線）" if not reg_pending else f"燈號已站回 120 日線，但還在進場確認期（第 {reg_pending}/{REG_CONFIRM} 天）"
