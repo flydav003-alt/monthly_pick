@@ -323,11 +323,14 @@ draw();
 """
 
 
-def equity_html(periods, adj, R):
+def equity_html(periods, adj, R, trades=None):
     out = _daily_equity([p for p in periods if p["rows"]], adj, R["hold"])
     if out is None:
         return ""
     base, filt, h, crash = out
+    if trades:   # 紫線改用「策略模擬倉位」的實際進出場重算，和下方明細、實盤追蹤完全一致
+        rr = port_returns(trades, adj).reindex(base.index).fillna(0.0)
+        crash = 100 * (1 + rr).cumprod()
     tw = R["tw"].reindex(base.index).ffill().bfill()
     if len(base) < 30:
         return ""

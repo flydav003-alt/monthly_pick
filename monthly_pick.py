@@ -641,8 +641,8 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 def history_block(sigs_auto, raw, adj, R, names, since=None):
     """績效走勢 + 燈號版進出場明細 + 原始每期明細；同時回傳『策略模擬持倉』區塊與今日模擬進出場事件。"""
     periods = build_periods(sigs_auto, raw, adj)
-    eq_html = ex.equity_html(periods, adj, R)
     trades, now = ex.auto_sim(sigs_auto, raw, adj, R["hold"], names)
+    eq_html = ex.equity_html(periods, adj, R, trades)
     detail = ex.auto_detail_html(sigs_auto, trades, names)
     old = render_history(periods, names)
     hist = ((f'<h3 class="h3">績效走勢</h3>{eq_html}' if eq_html else "")
