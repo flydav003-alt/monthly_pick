@@ -12,6 +12,9 @@ on:
       force:
         description: "強制重做完整月報（會覆蓋本月紀錄）(true/false)"
         default: "false"
+      pool_review:
+        description: "立刻做一次股池檢查（建議新增／剔除報告）(true/false)"
+        default: "false"
 
 permissions:
   contents: write
@@ -40,6 +43,20 @@ jobs:
             python monthly_pick.py --cache cache --out docs --token "$FINMIND_TOKEN" --force
           else
             python monthly_pick.py --cache cache --out docs --token "$FINMIND_TOKEN" --weekly
+          fi
+      - name: Pool review (Jan/Jul, or on demand)
+        continue-on-error: true
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event.inputs.pool_review }}" = "true" ]; then
+            python pool_maintain.py --cache cache --out docs --token "$FINMIND_TOKEN" --force
+          else
+            python pool_maintain.py --cache cache --out docs --token "$FINMIND_TOKEN" --auto
+          fi
+          if [ "$(cat docs/pool_review_new.txt 2>/dev/null)" = "1" ]; then
+            gh issue create --title "股池半年檢查 $(date +%Y-%m)：請看建議新增／剔除" --body-file docs/pool_review.md || echo "issue 建立失敗（可忽略）"
           fi
       - name: Summary and notify
         if: success()
