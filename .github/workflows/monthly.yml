@@ -87,6 +87,7 @@ jobs:
             git commit -m "weekly update $(date +%Y-%m-%d)"
             # 執行期間你若剛好上傳過檔案，遠端會比較新：先把遠端的變更接上來再推，最多試 3 次
             for i in 1 2 3; do
+              git restore . 2>/dev/null || true   # 沒要提交的 cache 改動先丟掉，否則 rebase 會拒絕
               git pull --rebase -X theirs origin main && git push && break
               echo "push 失敗，重試 $i"; sleep 5
             done
