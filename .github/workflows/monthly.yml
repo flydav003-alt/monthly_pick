@@ -83,7 +83,14 @@ jobs:
           git add -A docs
           # 只有出了新的月報才提交 cache（避免每週都把 18MB 資料庫寫進版本歷史）
           if git status --porcelain docs/history | grep -q . || [ -f sync_changed.txt ]; then git add -A cache; fi
-          git diff --cached --quiet && echo "no changes" || (git commit -m "weekly update $(date +%Y-%m-%d)" && git push)
+          if git diff --cached --quiet; then echo "no changes"; else
+            git commit -m "weekly update $(date +%Y-%m-%d)"
+            # 執行期間你若剛好上傳過檔案，遠端會比較新：先把遠端的變更接上來再推，最多試 3 次
+            for i in 1 2 3; do
+              git pull --rebase -X theirs origin main && git push && break
+              echo "push 失敗，重試 $i"; sleep 5
+            done
+          fi
       - name: Notify on failure
         if: failure()
         env:
