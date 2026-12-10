@@ -440,7 +440,7 @@ def regime_html(R):
 </div>
 <details class="fold"><summary>燈號規則、回測成績與最近轉換</summary><div class="box" style="margin-top:6px">
 <ul><li><b>規則</b>：股池等權指數 &gt; 120 日線，<b>或</b>加權指數 &gt; 120 日線，任一成立就持有；<b>兩者都跌破</b>當天收盤就出場；空手後任一條站回（轉黃或綠）要<b>連續 2 個交易日</b>都站穩，第 2 天收盤才回場（減少來回洗盤）。股池＝名單內全部股票的每日報酬等權平均（不是每月選的 3 檔）。</li>
-<li><b>回測（2014-09~2026-12）</b>：規則B 無濾網年化約 64%、最大回落 −67%；加上此燈號（含進場確認 2 天）年化約 68%、最大回落 −47%，每年進出約 4.7 次（不確認為 7 次）；再加上「單股單日跌 8% 以上、隔 3 個交易日收盤賣出」年化約 64%、最大回落約 −32%（收盤價成交、未含下市股，漲跌停鎖死時賣不掉）。樣本內／外回落分別約 −29%／−47%。</li><li><b>請注意名單偏差</b>：這份名單是事後手選的強勢股，等權指數同期年化約 19%（大盤約 12.5%）。擴大到未手選的全市場驗證，規則B 年化約 26%（加成交值／股本篩選約 35~47%）、燈號效果也較弱，所以<b>合理預期約 15~30%，且仍可能出現 −50% 以上的回落</b>。</li>
+<li><b>回測（2014-09~2026-12）</b>：規則B 無濾網年化約 64%、最大回落 −67%；加上此燈號（含進場確認 2 天）年化約 68%、最大回落 −47%，每年進出約 4.7 次（不確認為 7 次）。樣本內／外回落分別約 −29%／−47%。</li><li><b>請注意名單偏差</b>：這份名單是事後手選的強勢股，等權指數同期年化約 19%（大盤約 12.5%）。擴大到未手選的全市場驗證，規則B 年化約 26%（加成交值／股本篩選約 35~47%）、燈號效果也較弱，所以<b>合理預期約 15~30%，且仍可能出現 −50% 以上的回落</b>。</li>
 <li><b>限制</b>：濾網是看過歷史才選的；股池為事後挑選的強勢股；效果主要來自 2021–22 那一次大回檔。均線濾網比高點晚 1~2 個月才轉燈，<b>不能避開全部下跌</b>（2026-09 起的回檔，約在 10 月底才轉空手）。</li></ul>
 <div style="margin-top:8px"><b>最近 6 次轉換</b></div><ul>{items}</ul></div></details>
 {REG_END}"""
@@ -543,28 +543,16 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
         # 以「策略模擬持倉」（照燈號進出）為準，而不是假設每月都進場
         prev = pd.DataFrame({"stock_id": [t["sid"] for t in sim_open]}) if sim_open else None
         perf_prev = {t["sid"]: dict(name=t["name"], ret=t["ret"], entry_date=t["entry_date"].strftime("%m/%d"), entry_px=t["entry_px"],
-                                    now_px=t["exit_px"], now_date=t["exit_date"].strftime("%m/%d"),
-                                    crash=(t["reason_out"] if t.get("crash_trig") is not None else "")) for t in sim_open}
+                                    now_px=t["exit_px"], now_date=t["exit_date"].strftime("%m/%d")) for t in sim_open}
         prev_src = "策略模擬"
     if prev is not None:
         prev_ids = list(prev["stock_id"])
         for sid in prev_ids:
             if sid not in cur:
                 pr = info(sid)
-                if pr.get("crash"):
-                    rows += (f'<tr><td class="l sell">賣出</td><td class="l">{sid} {html.escape(str(pr.get("name","")))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
-                             f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td>'
-                             f'<td class="l"><b class="sell">⚠ 暴跌出場</b>：{pr["crash"]}</td></tr>')
-                    continue
                 rows += (f'<tr><td class="l sell">賣出</td><td class="l">{sid} {html.escape(str(pr.get("name","")))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
                          f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">不在本月前 3 名，下一個交易日賣出</td></tr>')
         for r in top3.itertuples():
-            if r.stock_id in prev_ids and info(r.stock_id).get("crash"):
-                pr = info(r.stock_id)
-                rows += (f'<tr><td class="l sell">賣出</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
-                         f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td>'
-                         f'<td class="l"><b class="sell">⚠ 暴跌出場</b>：{pr["crash"]}（雖仍在前 3 名，但依規則不續抱）</td></tr>')
-                continue
             if r.stock_id in prev_ids:
                 pr = info(r.stock_id)
                 rows += (f'<tr><td class="l hold">續抱</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
@@ -578,7 +566,7 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
             rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">首次執行，分數 {r.score:.0f}</td></tr>'
         note = "尚無上期紀錄"
     order = (f'<div class="tw"><table><tr><th class="l">動作</th><th class="l">股票</th><th>入場日</th><th>入場價</th><th>最新價</th><th>持有報酬</th><th class="l">原因</th></tr>{rows}</table></div>'
-             f'<div class="sub" style="margin-top:6px">{note}。操作時點：本報告出爐後的下一個交易日，三檔等權重（各 1/3）。持有期間若個股單日跌 8% 以上（股池當日平均跌逾 3% 不算），第 3 個交易日收盤賣出、該期不買回，這種賣出會在「策略模擬持倉」與通知顯示。更早的紀錄見下方「歷史換股紀錄」。</div>')
+             f'<div class="sub" style="margin-top:6px">{note}。操作時點：本報告出爐後的下一個交易日，三檔等權重（各 1/3）。更早的紀錄見下方「歷史換股紀錄」。</div>')
 
     if sim_open is not None and not light_on:
         why = "燈號紅燈（股池與大盤都跌破 120 日線）" if not reg_pending else f"燈號已站回 120 日線，但還在進場確認期（第 {reg_pending}/{REG_CONFIRM} 天）"
@@ -642,7 +630,7 @@ def history_block(sigs_auto, raw, adj, R, names, since=None):
     """績效走勢 + 燈號版進出場明細 + 原始每期明細；同時回傳『策略模擬持倉』區塊與今日模擬進出場事件。"""
     periods = build_periods(sigs_auto, raw, adj)
     trades, now = ex.auto_sim(sigs_auto, raw, adj, R["hold"], names)
-    eq_html = ex.equity_html(periods, adj, R, trades)
+    eq_html = ex.equity_html(periods, adj, R)
     detail = ex.auto_detail_html(sigs_auto, trades, names)
     old = render_history(periods, names)
     hist = ((f'<h3 class="h3">績效走勢</h3>{eq_html}' if eq_html else "")

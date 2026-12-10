@@ -221,11 +221,6 @@ def _daily_equity(periods, adj, hold):
     turn = pd.Series(0.0, index=idx)
     prev = set()
     first = None
-    dret = adj.pct_change(fill_method=None)
-    pool_r = dret.where(dret.abs() < 0.25).mean(axis=1).fillna(0).values
-    prc = pd.Series(0.0, index=idx)      # 含暴跌出場的逐日報酬
-    turn_c = pd.Series(0.0, index=idx)
-    prev_c = set()
     for p in periods:
         sids = [r["sid"] for r in p["rows"] if r["sid"] in adj.columns]
         if not sids:
@@ -235,24 +230,6 @@ def _daily_equity(periods, adj, hold):
             continue
         path = (adj.iloc[a:b + 1][sids] / adj.iloc[a][sids]).mean(axis=1)
         pr.iloc[a + 1:b + 1] = path.pct_change().fillna(0).values[1:]
-        # 新策略：同一期持股套用「單日跌 8%（排除股池當日平均跌逾 3%）→ 隔 3 個交易日收盤賣出、本期不買回」
-        P = (adj.iloc[a:b + 1][sids] / adj.iloc[a][sids]).ffill()
-        okd = pool_r[a:b + 1] > CRASH_MKT
-        paths, stopped = [], set()
-        for sid in sids:
-            v = P[sid].values.copy()
-            d = np.r_[0.0, v[1:] / v[:-1] - 1]
-            hit = np.where((d <= CRASH_DROP) & okd)[0]
-            hit = hit[hit > 0]
-            if len(hit):
-                x = min(int(hit[0]) + CRASH_DELAY, len(v) - 1)
-                v[x:] = v[x] * (1 - SELL)
-                stopped.add(sid)
-            paths.append(v)
-        pc = pd.Series(np.mean(paths, axis=0))
-        prc.iloc[a + 1:b + 1] = pc.pct_change().fillna(0).values[1:]
-        turn_c.iloc[a] = len(set(sids) - prev_c) / max(len(sids), 1)
-        prev_c = set(sids) - stopped
         reb.iloc[a] = True
         turn.iloc[a] = len(set(sids) - prev) / max(len(sids), 1)
         prev = set(sids)
@@ -261,16 +238,15 @@ def _daily_equity(periods, adj, hold):
         return None
     last = idx.get_loc(periods[-1]["b"])
     pr, reb, turn = pr.iloc[first:last + 1], reb.iloc[first:last + 1], turn.iloc[first:last + 1]
-    prc, turn_c = prc.iloc[first:last + 1], turn_c.iloc[first:last + 1]
     h = hold.reindex(pr.index).ffill().fillna(1.0)
 
-    def run(e, pr=pr, turn=turn):
+    def run(e):
         e = e.shift(1).fillna(1.0)
         de = e.diff().fillna(0)
         cost = (-de.clip(upper=0)) * SELL + de.clip(lower=0) * BUY + reb.shift(1).fillna(False) * turn.shift(1).fillna(0) * e * (BUY + SELL)
         return 100 * (1 + pr * e - cost).cumprod()
 
-    return run(pd.Series(1.0, index=pr.index)), run(h.astype(float)), h, run(h.astype(float), prc, turn_c)
+    return run(pd.Series(1.0, index=pr.index)), run(h.astype(float)), h
 
 
 def _mdd(s):
@@ -323,29 +299,26 @@ draw();
 """
 
 
-def equity_html(periods, adj, R, trades=None):
+def equity_html(periods, adj, R):
     out = _daily_equity([p for p in periods if p["rows"]], adj, R["hold"])
     if out is None:
         return ""
-    base, filt, h, crash = out
-    if trades:   # 紫線改用「策略模擬倉位」的實際進出場重算，和下方明細、實盤追蹤完全一致
-        rr = port_returns(trades, adj).reindex(base.index).fillna(0.0)
-        crash = 100 * (1 + rr).cumprod()
+    base, filt, h = out
     tw = R["tw"].reindex(base.index).ffill().bfill()
     if len(base) < 30:
         return ""
     data = dict(
         d=[x.strftime("%Y-%m-%d") for x in base.index],
-        s=[[round(float(v), 2) for v in x.values] for x in (base, filt, crash, tw)],
+        s=[[round(float(v), 2) for v in x.values] for x in (base, filt, tw)],
         h=[int(v > 0) for v in h.shift(1).fillna(1).values],
-        n=["規則 B 原版（不看燈號）", "規則 B ＋ 趨勢燈號", "規則 B ＋ 燈號 ＋ 暴跌出場（新策略）", "加權指數（買進持有）"],
-        c=["#8a6d1f", "#1f6fa8", "#7b3fa0", "#9a9384"], w=[1.8, 1.8, 2.8, 1.4], dash=[0, 0, 0, 1])
+        n=["規則 B 原版（不看燈號）", "規則 B ＋ 趨勢燈號", "加權指數（買進持有）"],
+        c=["#8a6d1f", "#1f6fa8", "#9a9384"], w=[1.8, 2.4, 1.4], dash=[0, 0, 1])
     uid = "eq" + base.index[-1].strftime("%y%m%d")
     js = _EQ_JS.replace("__JSON__", json.dumps(data, separators=(",", ":"))).replace("__ID__", uid)
     bt = 'style="border:1px solid #d9cfb8;background:#fffdf8;border-radius:16px;padding:3px 12px;font-size:12.5px;cursor:pointer;color:#6b5a30;margin-right:6px"'
     ctrl = "".join(f'<button type="button" data-d="{d}" {bt}>{t}</button>' for t, d in (("全部", 0), ("近 3 年", 756), ("近 2 年", 504), ("近 1 年", 252), ("近 6 個月", 126), ("近 3 個月", 63)))
-    note = ('<div class="sub">淨值已扣估算手續費與證交稅；粉紅底色 = 燈號紅燈（空手）期間，以收盤判斷、隔日生效。<b>紫線是目前實際採用的新策略</b>'
-            '（燈號＋持股單日跌 8% 以上、隔 3 個交易日收盤賣出、該期不買回）。期間多數為回測模擬，且期間短，只能看相對表現，年化數字僅供參考。</div>')
+    note = ('<div class="sub">淨值已扣估算手續費與證交稅；粉紅底色 = 燈號紅燈（空手）期間，以收盤判斷、隔日生效。藍線是目前實際採用的策略（規則 B＋燈號）。'
+            '期間多數為回測模擬，且期間短，只能看相對表現，年化數字僅供參考。</div>')
     return (f'<div id="{uid}"><div class="card" style="padding:12px 14px;position:relative"><div class="cd" style="margin-bottom:6px"><b>淨值走勢</b>　<span style="font-size:12.5px;color:#6b5a30">'
             f'<b>在圖上按住拖曳框選一段時間，就會放大只看那一段</b>（手機也可以橫向拖曳）；滑過圖上任一天會顯示當天各線數值。</span></div>'
             f'<div style="margin-bottom:6px">{ctrl}</div>'
@@ -360,9 +333,6 @@ AUTO_START, AUTO_END = "<!--AUTO-->", "<!--/AUTO-->"
 HIST_START, HIST_END = "<!--HIST-->", "<!--/HIST-->"
 
 
-CRASH_DROP, CRASH_MKT, CRASH_DELAY = -0.08, -0.03, 3   # 單股單日跌幅、排除大盤崩盤日（股池平均跌幅）、延後幾個交易日收盤賣出
-
-
 def auto_sim(sigs, raw, adj, hold, names):
     """從頭重播一次「照策略＋燈號」的模擬交易（每次執行都重算，所以結果固定、不會因重跑而重複）。
     規則：每個訊號日之後的『下一個交易日』起，採用該月前 3 名；燈號 > 0 才持有；
@@ -375,9 +345,6 @@ def auto_sim(sigs, raw, adj, hold, names):
     h = (hold.reindex(idx).ffill().fillna(1.0) > 0)
     start = idx.searchsorted(sd[0], side="right")
     openp, trades, cur_k, flat_since = {}, [], -1, None
-    dret = adj.pct_change(fill_method=None)
-    pool_r = dret.where(dret.abs() < 0.25).mean(axis=1).fillna(0)   # 與燈號用的股池指數同一算法
-    dead, pend_x = set(), {}   # dead：本訊號期內不再買回；pend_x：{sid: (觸發idx, 賣出idx, 當日跌幅)}
 
     def close(sid, t, reason):
         o = openp.pop(sid)
@@ -392,24 +359,13 @@ def auto_sim(sigs, raw, adj, hold, names):
             continue
         new_sig = k != cur_k
         cur_k = k
-        if new_sig:
-            dead, pend_x = set(), {}
-        for sid in list(pend_x):               # 暴跌出場到期：該日收盤賣出
-            if t >= pend_x[sid][1] and sid in openp:
-                close(sid, t, f"暴跌出場（{idx[pend_x[sid][0]].strftime('%m/%d')} 單日{pend_x[sid][2]:.1%}）")
-                pend_x.pop(sid)
-        if t > 0 and pool_r.iloc[t] > CRASH_MKT:   # 大盤整體崩盤日不算個股暴雷
-            for sid in openp:
-                if sid in adj.columns and sid not in pend_x and pd.notna(dret[sid].iloc[t]) and dret[sid].iloc[t] <= CRASH_DROP:
-                    pend_x[sid] = (t, t + CRASH_DELAY, float(dret[sid].iloc[t]))
-                    dead.add(sid)
         picks = [sid for sid, _ in sigs[k][2] if sid in raw.columns and pd.notna(raw[sid].iloc[t])]
-        want = (set(picks) - dead) if h.iloc[t] else set()
+        want = set(picks) if h.iloc[t] else set()
         for sid in list(openp):
-            if sid not in want and not (sid in pend_x and h.iloc[t]):   # 等著暴跌出場的先留著，到期日才賣
+            if sid not in want:
                 close(sid, t, "紅燈出場" if not h.iloc[t] else "月報換股")
         for sid in picks:
-            if sid in want and sid not in openp and sid not in dead:
+            if sid in want and sid not in openp:
                 openp[sid] = dict(sid=sid, name=names.get(sid, ""), sig=sigs[k][0], src=sigs[k][1], k=k, entry_date=idx[t], entry_px=float(raw[sid].iloc[t]),
                                   i=t, reason_in="月報進場" if new_sig else "確認後回場", open=True)
         if not openp and flat_since is None:
@@ -421,11 +377,6 @@ def auto_sim(sigs, raw, adj, hold, names):
         px = raw[sid].iloc[last]
         ret = adj[sid].iloc[last] / adj[sid].iloc[o["i"]] - 1 if sid in adj.columns else px / o["px"] - 1
         o2 = dict(o, exit_date=idx[last], exit_px=float(px), ret=float(ret), net=float((1 + ret) * (1 - SELL) / (1 + BUY) - 1), reason_out="持有中", open=True)
-        if sid in pend_x:
-            tr_i, ex_i, dr = pend_x[sid]
-            left = max(ex_i - last, 0)
-            o2.update(crash_trig=idx[tr_i], crash_drop=dr, crash_left=left,
-                      reason_out=f"單日暴跌{dr:.1%}（{idx[tr_i].strftime('%m/%d')}），再 {left} 個交易日收盤賣出")
         trades.append(o2)
     now = dict(last=idx[last], flat_since=flat_since, light_on=bool(h.iloc[-1]), picks=[sid for sid, _ in sigs[-1][2]], sig=sigs[-1][0], n_open=len(openp))
     return trades, now
@@ -444,8 +395,6 @@ def auto_events(trades, last_date):
     for t in trades:
         if t["entry_date"] == last_date:
             ev.append(("買進", t))
-        if t["open"] and t.get("crash_trig") == last_date:
-            ev.append(("暴跌預警", t))
         if not t["open"] and t["exit_date"] == last_date:
             ev.append(("賣出", t))
     return ev
@@ -460,7 +409,7 @@ def auto_now_html(trades, now, R, hold_days=None):
     evh = (f'<div class="chg {"red" if R["state"] == 0 else "green"}"><b>{now["last"].date()} 模擬進出場</b>：請在<b>下一個交易日開盤</b>依此下單（若你要跟單）<ul style="margin:6px 0 0 18px">{evh}</ul></div>') if ev else ""
     if op:
         rows = "".join(f'<tr><td class="l"><b>{t["sid"]}</b> {html.escape(str(t["name"]))}</td><td>{t["entry_date"].strftime("%m/%d")}</td><td>{t["entry_px"]:,.2f}</td><td>{t["exit_px"]:,.2f}</td>'
-                       f'<td class="{_cls(t["net"])}"><b>{_p(t["net"])}</b></td><td class="l">{t["reason_in"]}{('<br><b class="sell">⚠ '+t["reason_out"]+'</b>') if t.get("crash_trig") is not None else ""}</td></tr>' for t in op)
+                       f'<td class="{_cls(t["net"])}"><b>{_p(t["net"])}</b></td><td class="l">{t["reason_in"]}</td></tr>' for t in op)
         body = (f'<div class="tw"><table><tr><th class="l">模擬持有中</th><th>進場日</th><th>進場價</th><th>最新價</th><th>損益<br><small>扣估算成本</small></th><th class="l">進場原因</th></tr>{rows}</table></div>')
         st = f'目前持有 {len(op)} 檔（依 {now["sig"].date()} 訊號名單）。'
     else:
@@ -470,7 +419,7 @@ def auto_now_html(trades, now, R, hold_days=None):
         body = f'<div class="box"><b>目前模擬倉位：空手。</b>{why}{since}</div>'
         st = ""
     nxt = ('<div class="sub" style="margin-top:6px">運作方式：每次 Actions 執行（平日收盤後）都會檢查燈號；月報出爐後的<b>下一個交易日收盤價</b>模擬進場，燈號轉紅時以<b>當日收盤價</b>模擬出場，'
-           '燈號轉回黃／綠後，要<b>連續 2 個交易日</b>站穩，第 2 天收盤價才回場（避免來回洗盤）。另外：持有個股單日跌 8% 以上（大盤同日重挫逾 3% 者不算），第 3 個交易日收盤賣出，該訊號期不再買回。這是<b>模擬</b>，不會真的下單；成交價為收盤價，實際下單請在隔天開盤，價格會有落差。</div>')
+           '燈號轉回黃／綠後，要<b>連續 2 個交易日</b>站穩，第 2 天收盤價才回場（避免來回洗盤）。這是<b>模擬</b>，不會真的下單；成交價為收盤價，實際下單請在隔天開盤，價格會有落差。</div>')
     return f'{AUTO_START}<h2>策略模擬持倉（依燈號自動進出）</h2>{evh}{body}<div class="sub" style="margin-top:6px">{st}</div>{nxt}{AUTO_END}'
 
 
@@ -524,7 +473,7 @@ def auto_detail_html(sigs, trades, names):
     keep = 3
     top = "".join(blocks[:keep])
     rest = (f'<details class="fold"><summary>展開更早的 {len(blocks)-keep} 個月</summary>' + "".join(blocks[keep:]) + "</details>") if len(blocks) > keep else ""
-    note = ('<div class="sub" style="margin-top:8px">燈號版 = 照規則 B 名單，且只在燈號為黃／綠燈時持有：紅燈那天收盤出場；持有中的個股若單日跌 8% 以上（大盤同日重挫超過 3% 者不算），第 3 個交易日收盤賣出，該訊號期不再買回；轉回黃／綠燈後連續 2 個交易日站穩，第 2 天收盤回場。報酬以還原權息價計、已扣估算手續費與證交稅。'
+    note = ('<div class="sub" style="margin-top:8px">燈號版 = 照規則 B 名單，且只在燈號為黃／綠燈時持有：紅燈那天收盤出場；轉回黃／綠燈後連續 2 個交易日站穩，第 2 天收盤回場。報酬以還原權息價計、已扣估算手續費與證交稅。'
             '「回測模擬」不是你實際買的；不看燈號、每月都進場的版本在下方摺疊區。</div>')
     return head + top + rest + note
 
@@ -544,7 +493,7 @@ def block_patch(index_f: Path, start: str, end: str, block: str):
 HERO_START, HERO_END = "<!--HERO-->", "<!--/HERO-->"
 MON_START, MON_END = "<!--MON-->", "<!--/MON-->"
 ARCH_START, ARCH_END = "<!--ARCH-->", "<!--/ARCH-->"
-BT_MDD = -0.32  # 回測：加燈號＋暴跌出場後的最大回落（476 檔名單）
+BT_MDD = -0.47  # 回測加燈號後的最大回落（476 檔名單）
 
 
 def today_taipei():
@@ -668,7 +617,7 @@ def monitor_calc(trades, adj, R, since):
 
     if n >= 100:
         checks.append(("近 6 個月相對股池", f"{gap*100:+.1f} 個百分點", "落後 15 點注意、30 點警示", lvl(gap, -0.15, -0.30)))
-    checks.append(("自高點最大回落", f"{mdd*100:.1f}%", "−25% 注意、−32%（回測極值）警示", lvl(mdd, -0.25, -0.32)))
+    checks.append(("自高點最大回落", f"{mdd*100:.1f}%", "−37% 注意、−47%（回測極值）警示", lvl(mdd, -0.37, -0.47)))
     if wr is not None:
         checks.append(("近 12 筆勝率", f"{wr:.0%}", "<40% 注意、<30% 警示（回測約 63%）", lvl(wr, 0.40, 0.30)))
     if len(m) >= 3:
@@ -681,7 +630,7 @@ def monitor_calc(trades, adj, R, since):
 def monitor_html(mon):
     if mon.get("since") is None:
         body = ('<div class="box">尚無實盤紀錄。第一次出月報（每月 11 日後）之後，這裡會開始追蹤<b>從那天起</b>的模擬倉位績效，並與回測預期比對：'
-                '是否落後股池、回撤是否逼近回測極值（−32%）、近 12 筆勝率、連續虧損月數。回測期間的模擬紀錄不計入，因為那是選策略時已看過的資料。</div>')
+                '是否落後股池、回撤是否逼近回測極值（−47%）、近 12 筆勝率、連續虧損月數。回測期間的模擬紀錄不計入，因為那是選策略時已看過的資料。</div>')
         return f"{MON_START}<h2>實盤追蹤（是否偏離回測）</h2>{body}{MON_END}"
     if "eq" not in mon:
         return f'{MON_START}<h2>實盤追蹤（是否偏離回測）</h2><div class="box">自 {pd.Timestamp(mon["since"]).date()} 起累積中（資料還不到 5 個交易日）。</div>{MON_END}'
@@ -698,4 +647,4 @@ def monitor_html(mon):
     return (f'{MON_START}<h2>實盤追蹤（是否偏離回測）</h2><div class="chg {col}"><b>{mon["label"]}</b>　自 {pd.Timestamp(mon["since"]).date()} 起 {mon["n"]} 個交易日：策略 <b class="{_cls(mon["cum"])}">{mon["cum"]*100:+.1f}%</b>，同期股池 {mon["pcum"]*100:+.1f}%。</div>'
             f'<div class="tw"><table><tr><th class="l">檢查項目</th><th>目前</th><th class="l">門檻</th><th>狀態</th></tr>{rows}</table></div>'
             f'<div class="card" style="margin-top:10px;padding:10px 14px"><div class="cd"><span class="dot" style="background:#1f6fa8"></span>策略模擬淨值　<span class="dot" style="background:#9a9384"></span>股池等權（同期）</div>{svg}</div>'
-            f'<div class="sub" style="margin-top:6px">這裡追蹤的是<b>含暴跌出場規則的新策略</b>（持有個股單日跌 8% 以上、隔 3 個交易日收盤賣出；排除股池當日平均跌逾 3% 的日子），下列勝率、落後股池、回撤都已包含止損。回測參考：加燈號（進場確認 2 天）＋單股暴跌出場，年化約 64%、最大回落約 −32%（燈號單獨約 68%／−47%；暴跌出場主要是降低回落，名單與參數皆為事後調整，數字偏樂觀，合理預期約 15~30%）。這是模擬倉位（收盤價成交、已扣估算成本），不是你的真實帳戶；時間越短，數字越不可靠。</div>{MON_END}')
+            f'<div class="sub" style="margin-top:6px">回測參考：加燈號（進場確認 2 天）年化約 68%（名單為事後挑選，合理預期約 15~30%）、最大回落約 −47%。這是模擬倉位（收盤價成交、已扣估算成本），不是你的真實帳戶；時間越短，數字越不可靠。</div>{MON_END}')
