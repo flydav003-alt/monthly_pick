@@ -440,7 +440,7 @@ def regime_html(R):
 </div>
 <details class="fold"><summary>燈號規則、回測成績與最近轉換</summary><div class="box" style="margin-top:6px">
 <ul><li><b>規則</b>：股池等權指數 &gt; 120 日線，<b>或</b>加權指數 &gt; 120 日線，任一成立就持有；<b>兩者都跌破</b>當天收盤就出場；空手後任一條站回（轉黃或綠）要<b>連續 2 個交易日</b>都站穩，第 2 天收盤才回場（減少來回洗盤）。股池＝名單內全部股票的每日報酬等權平均（不是每月選的 3 檔）。</li>
-<li><b>回測（2014-09~2026-12）</b>：規則B 無濾網年化約 64%、最大回落 −67%；加上此燈號（含進場確認 2 天）年化約 68%、最大回落 −47%，每年進出約 4.7 次（不確認為 7 次）。樣本內／外回落分別約 −29%／−47%。</li><li><b>請注意名單偏差</b>：這份名單是事後手選的強勢股，等權指數同期年化約 19%（大盤約 12.5%）。擴大到未手選的全市場驗證，規則B 年化約 26%（加成交值／股本篩選約 35~47%）、燈號效果也較弱，所以<b>合理預期約 15~30%，且仍可能出現 −50% 以上的回落</b>。</li>
+<li><b>回測（2014-09~2026-12）</b>：規則B 無濾網年化約 64%、最大回落 −67%；加上此燈號（含進場確認 2 天）年化約 68%、最大回落 −47%，每年進出約 4.7 次（不確認為 7 次）；再加上「單股單日跌 8% 以上、隔 3 個交易日收盤賣出」年化約 64%、最大回落約 −32%（收盤價成交、未含下市股，漲跌停鎖死時賣不掉）。樣本內／外回落分別約 −29%／−47%。</li><li><b>請注意名單偏差</b>：這份名單是事後手選的強勢股，等權指數同期年化約 19%（大盤約 12.5%）。擴大到未手選的全市場驗證，規則B 年化約 26%（加成交值／股本篩選約 35~47%）、燈號效果也較弱，所以<b>合理預期約 15~30%，且仍可能出現 −50% 以上的回落</b>。</li>
 <li><b>限制</b>：濾網是看過歷史才選的；股池為事後挑選的強勢股；效果主要來自 2021–22 那一次大回檔。均線濾網比高點晚 1~2 個月才轉燈，<b>不能避開全部下跌</b>（2026-09 起的回檔，約在 10 月底才轉空手）。</li></ul>
 <div style="margin-top:8px"><b>最近 6 次轉換</b></div><ul>{items}</ul></div></details>
 {REG_END}"""
@@ -703,6 +703,7 @@ def main():
             ex.holdings_patch(idx_f, ex.holdings_html(hd, raw_l, names_l, out, R["state"]))
             tips = ex.holdings_calc(hd, raw_l, names_l, out, R["state"])[2]
             ex.write_alert(out, R, tips, events=ev, mon=X["mon_d"])
+            ex.write_open(out, X)
             print(f"燈號更新：{R['date'].date()} {REG_META[R['state']][1]} 股池 {R['pool_gap']:+.1%} 大盤 {R['tw_gap']:+.1%}；今日模擬進出場 {len(ev)} 筆")
             return 0
         print("本次出完整月報" if rec_mode else "首頁尚無燈號區塊，改出完整頁（預覽）")
@@ -795,6 +796,7 @@ def main():
     L.drop(columns=["rev_yoy_series", "px_series"]).head(30)[["rank", "stock_id", "name", "score", "close", "yoy_3m", "gm_ttm", "cfo_ni", "pe", "mom", "val20"]].to_csv(out / "latest_top30.csv", index=False, encoding="utf-8-sig")
     tips = ex.holdings_calc(hd, raw, names, out, R["state"])[2]
     ex.write_alert(out, R, tips, L.head(3), monthly=not is_preview, events=ev, mon=X["mon_d"])
+    ex.write_open(out, X)
     print(f"完成：{out/'index.html'}")
     print(L.head(10)[["rank", "stock_id", "name", "score", "close"]].round(1).to_string(index=False))
     return 0
