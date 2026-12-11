@@ -522,6 +522,7 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
 
 
 OUT_DIR = Path("docs")
+CACHE_DIR = Path("cache")
 
 
 def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html="", reg_pending=0, sim_open=None, light_on=True):
@@ -608,6 +609,8 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 
 <h2>過往月報</h2>{ex.archive_html(OUT_DIR)}
 
+<h2>資料健康度</h2>{ex.health_html(CACHE_DIR)}
+
 <h2>這份報告怎麼讀</h2><div class="box"><ul>
 <li><b>綜合分</b>：四個因子各自在股票池中排 0~100 百分位，營收加速算 2 份，其餘各 1 份，加權平均。分數是相對排名，不是目標價。</li>
 <li><b>顏色</b>：綠 ≥70、黃 40~70、紅 &lt;40（相對同股票池的位置）。台股慣例，紅色柱＝營收年增為正、綠色柱＝為負。</li>
@@ -634,6 +637,7 @@ def history_block(sigs_auto, raw, adj, R, names, since=None):
     detail = ex.auto_detail_html(sigs_auto, trades, names)
     old = render_history(periods, names)
     hist = ((f'<h3 class="h3">績效走勢</h3>{eq_html}' if eq_html else "")
+            + ex.month_diff_html(periods, names)
             + f'<h3 class="h3">燈號進出場明細（照燈號操作的模擬結果）</h3>{detail}'
             + f'<details class="fold"><summary>參考：不看燈號、每月都進場的每期明細</summary>{old}</details>')
     mon = ex.monitor_calc(trades, adj, R, since)
@@ -668,8 +672,8 @@ def main():
     ap.add_argument("--weekly", action="store_true", help="每週模式：平常只更新燈號；每月 11 日後第一次執行才出完整月報")
     a = ap.parse_args()
     cache, out = Path(a.cache), Path(a.out)
-    global OUT_DIR
-    OUT_DIR = out
+    global OUT_DIR, CACHE_DIR
+    OUT_DIR, CACHE_DIR = out, cache
     (out / "history").mkdir(parents=True, exist_ok=True)
 
     today = pd.Timestamp.now(tz="Asia/Taipei")
@@ -698,6 +702,8 @@ def main():
             ex.block_patch(idx_f, ex.HERO_START, ex.HERO_END, X["hero"])
             ex.block_patch(idx_f, ex.MON_START, ex.MON_END, X["mon"])
             ex.block_patch(idx_f, ex.ARCH_START, ex.ARCH_END, ex.archive_html(out))
+            if ex.HEALTH_START in idx_f.read_text(encoding="utf-8"):
+                ex.block_patch(idx_f, ex.HEALTH_START, ex.HEALTH_END, ex.health_html(cache))
             ex.block_patch(idx_f, ex.AUTO_START, ex.AUTO_END, auto_l)
             hd = ex.load_holdings(Path(a.holdings))
             ex.holdings_patch(idx_f, ex.holdings_html(hd, raw_l, names_l, out, R["state"]))

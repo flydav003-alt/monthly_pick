@@ -258,7 +258,7 @@ _EQ_JS = r"""
 var D=__JSON__, root=document.getElementById('__ID__');
 if(!root||!D.d.length)return;
 var W=720,H=310,pl=8,pr=10,pt=16,pb=24,N=D.d.length,i0=0,i1=N-1,S=D.s,K=S.length;
-var svg=root.querySelector('svg'),tip=root.querySelector('.eqtip'),cards=root.querySelector('.eqcards'),info=root.querySelector('.eqinfo');
+var svg=root.querySelector('svg.eqmain'),dd=root.querySelector('svg.eqdd'),tip=root.querySelector('.eqtip'),cards=root.querySelector('.eqcards'),info=root.querySelector('.eqinfo');
 var NS='http://www.w3.org/2000/svg',drag=null;
 function up(v){return v>=0?'#c0392b':'#2e7d32'}
 function pc(v,d){return (v>=0?'+':'')+(v*100).toFixed(d||0)+'%'}
@@ -278,7 +278,19 @@ function draw(){
  for(k=K-1;k>=0;k--){var b2=S[k][i0],pts=[];for(i=i0;i<=i1;i+=step)pts.push(X(i).toFixed(1)+','+Y(S[k][i]/b2*100).toFixed(1));
   var last=S[k][i1]/b2*100;if((i1-i0)%step)pts.push(X(i1).toFixed(1)+','+Y(last).toFixed(1));
   html+='<polyline fill="none" stroke="'+D.c[k]+'" stroke-width="'+D.w[k]+'" '+(D.dash[k]?'stroke-dasharray="4 3" ':'')+'stroke-linejoin="round" points="'+pts.join(' ')+'"/>'}
+ var mk='';for(i=i0+1;i<=i1;i++){if(D.h[i]!==D.h[i-1]){var mx=X(i),my=Y(S[1][i]/S[1][i0]*100);
+  mk+=D.h[i]==0?'<path d="M'+(mx-5)+','+(my-12)+' L'+(mx+5)+','+(my-12)+' L'+mx+','+(my-4)+' Z" fill="#2e7d32"><title>'+D.d[i]+' 出場（紅燈）</title></path>':'<path d="M'+mx+','+(my+4)+' L'+(mx-5)+','+(my+12)+' L'+(mx+5)+','+(my+12)+' Z" fill="#c0392b"><title>'+D.d[i]+' 進場（站回確認）</title></path>'}}
+ html+=mk;
  svg.innerHTML=html+'<rect id="eqsel" y="'+pt+'" height="'+(H-pt-pb)+'" fill="#1f6fa8" opacity=".15" style="display:none"/><line id="eqcur" y1="'+pt+'" y2="'+(H-pb)+'" stroke="#8a8473" stroke-dasharray="2 2" style="display:none"/>';
+ var DH=70,dmin=0,dl=[];for(k=0;k<K;k++){var b3=S[k][i0],mx3=100,arr=[];for(i=i0;i<=i1;i++){v=S[k][i]/b3*100;if(v>mx3)mx3=v;var q=v/mx3-1;arr.push(q);if(q<dmin)dmin=q}dl.push(arr)}
+ dmin=Math.min(dmin*1.08,-0.05);function YD(q){return 10+(q/dmin)*DH}
+ var dh='<line x1="'+pl+'" x2="'+(W-pr)+'" y1="10" y2="10" stroke="#c9bd9f"/>';
+ for(var gq=-0.1;gq>dmin;gq-=0.1){dh+='<line x1="'+pl+'" x2="'+(W-pr)+'" y1="'+YD(gq).toFixed(1)+'" y2="'+YD(gq).toFixed(1)+'" stroke="#eadfc6"/><text x="'+(pl+2)+'" y="'+(YD(gq)-2).toFixed(1)+'" font-size="10" fill="#a89f88">'+(gq*100).toFixed(0)+'%</text>'}
+ var ap=[];for(i=0;i<=i1-i0;i+=step)ap.push(X(i0+i).toFixed(1)+','+YD(dl[1][i]).toFixed(1));
+ dh+='<polygon fill="#1f6fa8" opacity=".12" points="'+X(i0).toFixed(1)+',10 '+ap.join(' ')+' '+X(i1).toFixed(1)+','+YD(dl[1][i1-i0]).toFixed(1)+' '+X(i1).toFixed(1)+',10"/>';
+ for(k=K-1;k>=0;k--){var dp=[];for(i=0;i<=i1-i0;i+=step)dp.push(X(i0+i).toFixed(1)+','+YD(dl[k][i]).toFixed(1));dp.push(X(i1).toFixed(1)+','+YD(dl[k][i1-i0]).toFixed(1));
+  dh+='<polyline fill="none" stroke="'+D.c[k]+'" stroke-width="'+(k==1?2:1.2)+'" '+(D.dash[k]?'stroke-dasharray="4 3" ':'')+'points="'+dp.join(' ')+'"/>'}
+ dd.innerHTML=dh;
  var ch='';for(k=0;k<K;k++){var st=stat(k);ch+='<div class="card"><div class="cd"><span class="dot" style="background:'+D.c[k]+'"></span>'+D.n[k]+'</div><div class="sc" style="font-size:25px;color:'+up(st.tot)+'">'+pc(st.tot)+'</div><div class="cd">'+(st.ann===null?'區間太短不算年化':'年化 '+pc(st.ann))+' · 最大回落 <b style="color:#2e7d32">'+(st.dd*100).toFixed(0)+'%</b></div></div>'}
  cards.innerHTML=ch;
  info.innerHTML='檢視區間 <b>'+D.d[i0]+' ~ '+D.d[i1]+'</b>（約 '+((i1-i0)/252).toFixed(1)+' 年，共 '+(i1-i0+1)+' 個交易日）；圖中淨值已重設為區間起點 = 100。'
@@ -292,11 +304,67 @@ svg.addEventListener('pointermove',function(ev){var i=idxAt(ev),cur=svg.querySel
  tip.innerHTML=t;tip.style.display='block';var r=svg.getBoundingClientRect(),px=(X(i)/W)*r.width;tip.style.left=(px>r.width*0.6?px-tip.offsetWidth-10:px+10)+'px'});
 svg.addEventListener('pointerleave',function(){tip.style.display='none';var c=svg.querySelector('#eqcur');if(c)c.style.display='none'});
 svg.addEventListener('pointerup',function(){if(!drag)return;var a=Math.min(drag.a,drag.b),b=Math.max(drag.a,drag.b);drag=null;if(b-a>=5){i0=a;i1=b}draw()});
+root.zoomTo=function(ym){var a=-1,b=-1;for(var q=0;q<N;q++){if(D.d[q].slice(0,7)===ym){if(a<0)a=q;b=q}}if(a<0)return;i0=Math.max(a-3,0);i1=Math.min(b+3,N-1);draw();root.scrollIntoView({behavior:'smooth',block:'start'})};
 function setBack(days){i1=N-1;i0=days?Math.max(0,N-1-days):0;draw()}
 var btns=root.querySelectorAll('button[data-d]');for(var q=0;q<btns.length;q++)btns[q].addEventListener('click',function(){setBack(+this.getAttribute('data-d'))});
 draw();
 })();
 """
+
+
+def month_diff_html(periods, names, n=12):
+    """月報之間的差異：近 n 個月每月前三名誰新進、誰續留、誰退出。"""
+    ps = [p for p in periods if p["rows"]]
+    if len(ps) < 2:
+        return ""
+    rows, chg = "", []
+    for i in range(len(ps) - 1, max(len(ps) - 1 - n, 0), -1):
+        cur = [r["sid"] for r in ps[i]["rows"]]
+        prv = [r["sid"] for r in ps[i - 1]["rows"]]
+        nm = lambda s: f'{s} {names.get(s, "")}'
+        chips = "".join(
+            f'<span class="chip {"keep" if s in prv else "new"}">{nm(s)}<b>{"續留" if s in prv else "新進"}</b></span>' for s in cur)
+        out = "".join(f'<span class="chip gone">{nm(s)}<b>退出</b></span>' for s in prv if s not in cur) or '<span class="sub">—</span>'
+        k = len([s for s in cur if s not in prv])
+        chg.append(k)
+        rows += (f'<tr><td class="l">{ps[i]["sig"].strftime("%Y-%m-%d")}{"<small>（本期）</small>" if ps[i]["open"] else ""}</td>'
+                 f'<td class="l">{chips}</td><td class="l">{out}</td><td>{k}／{len(cur)}</td></tr>')
+    css = ('<style>.chip{display:inline-block;border-radius:12px;padding:2px 9px;margin:2px 4px 2px 0;font-size:12.5px;border:1px solid #eadfc6;background:#fffdf8}'
+           '.chip b{font-size:10.5px;margin-left:5px;font-weight:600}.chip.new{border-color:#e6b8b0;background:#fbeeeb}.chip.new b{color:#c0392b}'
+           '.chip.keep b{color:#8a8473}.chip.gone{background:#f1efe8;color:#8a8473;text-decoration:line-through}.chip.gone b{text-decoration:none}</style>')
+    avg = sum(chg) / len(chg)
+    return (f'<h3 class="h3" style="margin-top:16px">月報之間的差異</h3>{css}<div class="sub" style="margin-bottom:6px">近 {len(chg)} 個月平均每月換掉 <b>{avg:.1f}</b> 檔（共 3 檔）。換得越多，手續費與滑價越吃績效。</div>'
+            f'<div style="overflow-x:auto"><table><tr><th class="l">訊號日</th><th class="l">本期前三名</th><th class="l">退出名單</th><th>新進／持股</th></tr>{rows}</table></div>')
+
+
+def monthly_heat_html(eq, h, uid):
+    """月報酬熱力圖（規則 B＋燈號版）。紅=漲、綠=跌；點格子會讓上方走勢圖放大到那個月。"""
+    m = eq.resample("ME").last()
+    mret = m.pct_change()
+    mret.iloc[0] = m.iloc[0] / eq.iloc[0] - 1
+    red = (h.reindex(eq.index).fillna(1) == 0).groupby([eq.index.year, eq.index.month]).mean()
+    yrs = sorted(set(mret.index.year))
+    head = "".join(f"<th>{i}月</th>" for i in range(1, 13)) + "<th>全年</th>"
+    rows = ""
+    for y in yrs:
+        tds, yy = "", 1.0
+        for mth in range(1, 13):
+            s = mret[(mret.index.year == y) & (mret.index.month == mth)]
+            if not len(s) or pd.isna(s.iloc[0]):
+                tds += '<td class="hm0"></td>'
+                continue
+            v = float(s.iloc[0]); yy *= 1 + v
+            a = min(abs(v) / 0.30, 1.0) * 0.85 + 0.08
+            col = f"rgba(192,57,43,{a:.2f})" if v >= 0 else f"rgba(46,125,50,{a:.2f})"
+            flag = "<i>空</i>" if red.get((y, mth), 0) >= 0.5 else ""
+            tds += f'<td class="hm" style="background:{col}" onclick="document.getElementById(\'{uid}\').zoomTo(\'{y}-{mth:02d}\')" title="{y}-{mth:02d}：{v:+.1%}">{v*100:+.0f}%{flag}</td>'
+        tcol = "#c0392b" if yy - 1 >= 0 else "#2e7d32"
+        rows += f'<tr><th>{y}</th>{tds}<td class="hy" style="color:{tcol}">{(yy-1)*100:+.0f}%</td></tr>'
+    css = ('<style>.hmt{border-collapse:separate;border-spacing:2px;width:100%;font-size:12px;text-align:center}.hmt th{color:#8a8473;font-weight:500;padding:2px 4px}'
+           '.hm{color:#2b2a24;cursor:pointer;border-radius:4px;padding:6px 2px;white-space:nowrap}.hm i{display:block;font-size:9.5px;font-style:normal;opacity:.75}'
+           '.hm0{background:#f3ecdc;border-radius:4px}.hy{font-weight:700;padding:0 6px}</style>')
+    return (f'<h3 class="h3" style="margin-top:16px">月報酬熱力圖（規則 B＋燈號）</h3>{css}<div style="overflow-x:auto"><table class="hmt"><tr><th></th>{head}</tr>{rows}</table></div>'
+            f'<div class="sub">紅＝當月賺、綠＝當月賠，顏色越深幅度越大；「空」代表該月一半以上時間是紅燈空手。<b>點任一格，上面的走勢圖會放大到那個月</b>。</div>')
 
 
 def equity_html(periods, adj, R):
@@ -314,6 +382,7 @@ def equity_html(periods, adj, R):
         n=["規則 B 原版（不看燈號）", "規則 B ＋ 趨勢燈號", "加權指數（買進持有）"],
         c=["#8a6d1f", "#1f6fa8", "#9a9384"], w=[1.8, 2.4, 1.4], dash=[0, 0, 1])
     uid = "eq" + base.index[-1].strftime("%y%m%d")
+    heat = monthly_heat_html(filt, h, uid)
     js = _EQ_JS.replace("__JSON__", json.dumps(data, separators=(",", ":"))).replace("__ID__", uid)
     bt = 'style="border:1px solid #d9cfb8;background:#fffdf8;border-radius:16px;padding:3px 12px;font-size:12.5px;cursor:pointer;color:#6b5a30;margin-right:6px"'
     ctrl = "".join(f'<button type="button" data-d="{d}" {bt}>{t}</button>' for t, d in (("全部", 0), ("近 3 年", 756), ("近 2 年", 504), ("近 1 年", 252), ("近 6 個月", 126), ("近 3 個月", 63)))
@@ -322,10 +391,12 @@ def equity_html(periods, adj, R):
     return (f'<div id="{uid}"><div class="card" style="padding:12px 14px;position:relative"><div class="cd" style="margin-bottom:6px"><b>淨值走勢</b>　<span style="font-size:12.5px;color:#6b5a30">'
             f'<b>在圖上按住拖曳框選一段時間，就會放大只看那一段</b>（手機也可以橫向拖曳）；滑過圖上任一天會顯示當天各線數值。</span></div>'
             f'<div style="margin-bottom:6px">{ctrl}</div>'
-            f'<svg viewBox="0 0 720 310" width="100%" style="display:block;cursor:crosshair;touch-action:pan-y;user-select:none"></svg>'
+            f'<svg class="eqmain" viewBox="0 0 720 310" width="100%" style="display:block;cursor:crosshair;touch-action:pan-y;user-select:none"></svg>'
+            f'<div class="sub" style="margin:4px 0 2px">下方為<b>回撤曲線</b>（自區間內高點回落的幅度，越往下越痛）；主圖上 <span style="color:#c0392b">▲</span> 是燈號版站回確認後進場、<span style="color:#2e7d32">▼</span> 是紅燈出場，滑鼠停在三角形上會顯示日期。</div>'
+            f'<svg class="eqdd" viewBox="0 0 720 96" width="100%" style="display:block"></svg>'
             f'<div class="eqtip" style="display:none;position:absolute;top:70px;background:#fffdf8;border:1px solid #d9cfb8;border-radius:8px;padding:6px 10px;font-size:12px;line-height:1.5;pointer-events:none;box-shadow:0 2px 6px rgba(0,0,0,.12);z-index:3"></div>'
             f'</div><div class="eqinfo sub" style="margin:8px 0 4px"></div>'
-            f'<div class="eqcards picks" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr));margin:8px 0"></div>{note}<script>{js}</script></div>')
+            f'<div class="eqcards picks" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr));margin:8px 0"></div>{note}{heat}<script>{js}</script></div>')
 
 
 # ───────────────────────── 4. 策略自動模擬倉位（燈號進出場） ─────────────────────────
@@ -493,6 +564,7 @@ def block_patch(index_f: Path, start: str, end: str, block: str):
 HERO_START, HERO_END = "<!--HERO-->", "<!--/HERO-->"
 MON_START, MON_END = "<!--MON-->", "<!--/MON-->"
 ARCH_START, ARCH_END = "<!--ARCH-->", "<!--/ARCH-->"
+HEALTH_START, HEALTH_END = "<!--HEALTH-->", "<!--/HEALTH-->"
 BT_MDD = -0.47  # 回測加燈號後的最大回落（476 檔名單）
 
 
@@ -648,3 +720,61 @@ def monitor_html(mon):
             f'<div class="tw"><table><tr><th class="l">檢查項目</th><th>目前</th><th class="l">門檻</th><th>狀態</th></tr>{rows}</table></div>'
             f'<div class="card" style="margin-top:10px;padding:10px 14px"><div class="cd"><span class="dot" style="background:#1f6fa8"></span>策略模擬淨值　<span class="dot" style="background:#9a9384"></span>股池等權（同期）</div>{svg}</div>'
             f'<div class="sub" style="margin-top:6px">回測參考：加燈號（進場確認 2 天）年化約 68%（名單為事後挑選，合理預期約 15~30%）、最大回落約 −47%。這是模擬倉位（收盤價成交、已扣估算成本），不是你的真實帳戶；時間越短，數字越不可靠。</div>{MON_END}')
+
+
+def health_html(cache: Path, today=None):
+    """資料健康度：股價／月營收／財報／大盤是否新鮮，過期檔數與名單。"""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.now(tz="Asia/Taipei").tz_localize(None).normalize()
+    try:
+        u = pd.read_csv(cache / "universe.csv.gz", dtype={"stock_id": str})
+        nm = u.set_index("stock_id")["name"].to_dict()
+        px = pd.read_csv(cache / "prices.csv.gz", usecols=["date", "stock_id", "close"], dtype={"stock_id": str}, parse_dates=["date"]).dropna(subset=["close"])
+        last_by = px.groupby("stock_id")["date"].max()
+        dmax = last_by.max()
+        ids = list(u["stock_id"])
+        lag_days = (today - dmax).days
+        stale = [s for s in ids if s not in last_by.index or (dmax - last_by[s]).days > 5]
+        stale_pct = len(stale) / max(len(ids), 1)
+        try:
+            bm = pd.read_csv(cache / "benchmark.csv.gz", parse_dates=["date"])
+            bm_last = bm["date"].max()
+        except Exception:
+            bm_last = None
+        rv = pd.read_csv(cache / "month_revenue.csv.gz", dtype={"stock_id": str})
+        exp = (today.replace(day=1) - pd.DateOffset(months=1 if today.day >= 11 else 2))
+        ry, rm = exp.year, exp.month
+        have_rev = set(rv[(rv.revenue_year == ry) & (rv.revenue_month == rm)]["stock_id"])
+        rev_pct = len(have_rev & set(ids)) / max(len(ids), 1)
+        inc = pd.read_csv(cache / "income.csv.gz", usecols=["date", "stock_id"], dtype={"stock_id": str})
+        qlast = inc.groupby("stock_id")["date"].max()
+        qmode = qlast.mode().iloc[0]
+        fin_pct = float((qlast.reindex(ids) >= qmode).mean())
+    except Exception as ex_:
+        return f'{HEALTH_START}<div class="box">資料健康度暫時無法計算（{type(ex_).__name__}）。</div>{HEALTH_END}'
+    def tone(ok, warn):
+        return ("ok", "正常") if ok else (("warn", "注意") if warn else ("bad", "異常"))
+    items = []
+    t = tone(lag_days <= 4, lag_days <= 7)
+    items.append(("股價最新日", f"{dmax.date()}", f"距今 {lag_days} 天（週末／連假屬正常）", t))
+    t = tone(stale_pct <= 0.03, stale_pct <= 0.10)
+    items.append(("股價過期檔數", f"{len(stale)} / {len(ids)}", f"落後最新日超過 5 天的檔數（{stale_pct:.0%}）", t))
+    if bm_last is not None:
+        gap = (dmax - bm_last).days
+        items.append(("大盤指數最新日", f"{bm_last.date()}", "與股價最新日一致" if gap == 0 else f"與股價相差 {gap} 天", tone(abs(gap) <= 1, abs(gap) <= 4)))
+    t = tone(rev_pct >= 0.9 or (today.day < 15 and rev_pct >= 0.5), rev_pct >= 0.7)
+    items.append((f"{ry}/{rm:02d} 月營收", f"{rev_pct:.0%}", f"已有該月營收的比例（每月 10 日前後陸續公布）", t))
+    t = tone(fin_pct >= 0.9, fin_pct >= 0.75)
+    items.append(("最新一季財報", f"{fin_pct:.0%}", f"已更新到 {qmode} 的比例", t))
+    col = {"ok": "#2e7d32", "warn": "#b7791f", "bad": "#c0392b"}
+    worst = "bad" if any(i[3][0] == "bad" for i in items) else ("warn" if any(i[3][0] == "warn" for i in items) else "ok")
+    head = {"ok": "資料狀態正常", "warn": "有幾項需要留意", "bad": "有資料異常，請先看下面標紅的項目"}[worst]
+    cards = "".join(
+        f'<div class="card"><div class="cd">{a}</div><div class="sc" style="font-size:22px">{b}</div><div class="cd"><b style="color:{col[t[0]]}">● {t[1]}</b>　{c}</div></div>'
+        for a, b, c, t in items)
+    sl = ""
+    if stale:
+        sl = ('<details class="fold"><summary>過期的股票（' + str(len(stale)) + ' 檔）</summary><div class="sub" style="padding:6px 0">'
+              + "、".join(f"{s} {nm.get(s,'')}" for s in stale[:60]) + ("…" if len(stale) > 60 else "")
+              + "<br>可能是停牌、下市、改代號，或 Yahoo 暫時抓不到；連續兩次股池檢查都被標記才會建議剔除。</div></details>")
+    return (f'{HEALTH_START}<div class="chg" style="border-left:5px solid {col[worst]};padding:8px 12px;margin-bottom:8px"><b style="color:{col[worst]}">{head}</b></div>'
+            f'<div class="picks" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">{cards}</div>{sl}{HEALTH_END}')
