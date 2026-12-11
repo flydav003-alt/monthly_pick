@@ -29,6 +29,7 @@ LIQ_MIN_NTD = 30e6  # 近 20 日平均成交值低於 3,000 萬元就標示
 
 # ───────────────────────── 計算 ─────────────────────────
 import extras as ex
+import fx
 
 
 def compute(cache: Path):
@@ -513,19 +514,19 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
     _i, _g = str(getattr(r, "industry", "") or ""), str(getattr(r, "group", "") or "")
     ind = f" · {html.escape(_i)}" + (f" › <b>{html.escape(_g)}</b>" if _g else "") if _i else (f" · <b>{html.escape(_g)}</b>" if _g else "")
     return f"""<div class="card top"><div class="rk">第 {int(r.rank)} 名 · {role}</div>
-<div class="nm">{html.escape(str(r.name))}</div><div class="cd">{r.stock_id}{ind}</div>
+<div class="nm">{html.escape(str(r.name))}{fx.badge(r.stock_id)}</div><div class="cd">{r.stock_id} {fx.klink(r.stock_id, "📈 K線")}{ind}</div>
 <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:8px"><div><div class="sc">{r.score:.0f}</div><div class="cd">綜合分(0-100)</div></div>
 <div style="text-align:right"><div class="st">{stars(r.score)}</div><div class="px">收盤 <b>{r.close:,.1f}</b></div><div class="cd">近20日均成交值 {num(r.val20/1e6,0)} 百萬</div></div></div>
 <div style="margin-top:10px">{bars}</div><div class="grid">{grid}</div>
 <div class="sp"><div>近12個月營收年增<br>{spark_bars(rev_yoy)}</div><div>近6個月股價<br>{spark_line(price_series)}</div></div>
-{''.join(f'<div class="warn">⚠ {x}</div>' for x in fl)}</div>"""
+{''.join(f'<div class="warn">⚠ {x}</div>' for x in fl)}{fx.flag_note([r.stock_id]) if role == "買進" else ""}</div>"""
 
 
 OUT_DIR = Path("docs")
 CACHE_DIR = Path("cache")
 
 
-def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html="", reg_pending=0, sim_open=None, light_on=True):
+def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html="", reg_pending=0, sim_open=None, light_on=True, fwd_html="", rank_block=""):
     top3, nxt = L.head(3), L.iloc[3:10]
     ind_count = {}
     for _c in ("industry", "group"):
@@ -551,23 +552,34 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
         for sid in prev_ids:
             if sid not in cur:
                 pr = info(sid)
-                rows += (f'<tr><td class="l sell">賣出</td><td class="l">{sid} {html.escape(str(pr.get("name","")))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
+                rows += (f'<tr><td class="l sell">賣出</td><td class="l">{sid} {html.escape(str(pr.get("name","")))}{fx.badge(sid)} {fx.klink(sid)}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
                          f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">不在本月前 3 名，下一個交易日賣出</td></tr>')
         for r in top3.itertuples():
             if r.stock_id in prev_ids:
                 pr = info(r.stock_id)
-                rows += (f'<tr><td class="l hold">續抱</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
+                rows += (f'<tr><td class="l hold">續抱</td><td class="l">{r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
                          f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">仍在前 3 名（分數 {r.score:.0f}）</td></tr>')
             else:
-                rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">新進前 3 名，分數 {r.score:.0f}</td></tr>'
+                rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">新進前 3 名，分數 {r.score:.0f}</td></tr>'
         src_note = ("上期持股為你的<b>實際記錄</b>" if prev_src == "實際記錄" else "上期持股是<b>策略模擬持倉</b>（照燈號進出，空手月份不持股）" if prev_src == "策略模擬" else "你尚無實際記錄，上期持股是<b>回測模擬</b>（假設你上月已依策略買進）")
         note = f"{src_note}；{"上次訊號日 " + str(prev["date"].iloc[0]) if "date" in prev.columns else "持倉依策略模擬"}。報酬 = 入場日收盤 → 最新收盤，未含股利與交易成本"
     else:
         for r in top3.itertuples():
-            rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">首次執行，分數 {r.score:.0f}</td></tr>'
+            rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">首次執行，分數 {r.score:.0f}</td></tr>'
         note = "尚無上期紀錄"
+    olines = []
+    if prev is not None:
+        for sid in prev["stock_id"]:
+            if sid not in cur:
+                olines.append(f'賣出 {sid} {info(sid).get("name", "")}'.strip())
+    for r in top3.itertuples():
+        if prev is None or r.stock_id not in list(prev["stock_id"]):
+            olines.append(f"買進 {r.stock_id} {r.name}")
+    olines.sort(key=lambda x: 0 if x.startswith("賣") else 1)
     order = (f'<div class="tw"><table><tr><th class="l">動作</th><th class="l">股票</th><th>入場日</th><th>入場價</th><th>最新價</th><th>持有報酬</th><th class="l">原因</th></tr>{rows}</table></div>'
-             f'<div class="sub" style="margin-top:6px">{note}。操作時點：本報告出爐後的下一個交易日，三檔等權重（各 1/3）。更早的紀錄見下方「歷史換股紀錄」。</div>')
+             f'<div class="sub" style="margin-top:6px">{note}。操作時點：本報告出爐後的下一個交易日，三檔等權重（各 1/3）。更早的紀錄見下方「歷史換股紀錄」。</div>'
+             + fx.copy_btn(olines, "📋 複製換股清單") + (f'<a href="{fx.KLINE}" target="_blank" rel="noopener" style="font-size:13px;color:#1f6fa8">開啟 K 線看盤頁</a>' if olines else "")
+             + fx.flag_note([r.stock_id for r in top3.itertuples()]))
 
     if sim_open is not None and not light_on:
         why = "燈號紅燈（股池與大盤都跌破 120 日線）" if not reg_pending else f"燈號已站回 120 日線，但還在進場確認期（第 {reg_pending}/{REG_CONFIRM} 天）"
@@ -579,7 +591,7 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
         return f'class="c-{tier(sc)}"' if pd.notna(sc) else ""
     trs = ""
     for r in L.head(10).itertuples():
-        trs += (f'<tr><td class="l"><b>{int(r.rank)}</b> {r.stock_id} {html.escape(str(r.name))}<br><small style="color:#8a8473">{html.escape(str(getattr(r, "group", "") or getattr(r, "industry", "")))}</small></td><td><b>{r.score:.0f}</b></td><td>{stars(r.score)}</td>'
+        trs += (f'<tr><td class="l"><b>{int(r.rank)}</b> {r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}<br><small style="color:#8a8473">{html.escape(str(getattr(r, "group", "") or getattr(r, "industry", "")))}</small></td><td><b>{r.score:.0f}</b></td><td>{stars(r.score)}</td>'
                 f'<td {c(0,r.r_s_yoy_3m)}>{r.r_s_yoy_3m:.0f}</td><td {c(0,r.r_g3)}>{r.r_g3:.0f}</td><td {c(0,r.r_g6)}>{r.r_g6:.0f}</td><td {c(0,r.r_mom)}>{r.r_mom if pd.notna(r.r_mom) else 0:.0f}</td>'
                 f'<td>{pct(r.yoy_3m,0,True)}</td><td>{pct(r.gm_ttm,1)}</td><td>{num(r.cfo_ni,2)}x</td><td>{num(r.pe,1) if pd.notna(r.pe) else "虧損"}</td><td>{pct(r.mom,0,True)}</td><td>{r.close:,.1f}</td><td>{num(r.val20/1e6,0)}</td></tr>')
     table10 = ('<div class="tw"><table><tr><th class="l">股票</th><th>綜合分</th><th>評等</th><th>營收加速<br><small>權重2</small></th><th>現金流</th><th>估值便宜</th><th>動能</th>'
@@ -602,9 +614,11 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 <h2>換股指令</h2>{order}
 {auto_html}
 {mon_html}
+{fwd_html}
 {hold_html}
 <h2>前 10 名候選與關鍵數據</h2>{table10}
 
+{rank_block}
 <h2>歷史換股紀錄</h2>{ex.HIST_START}{hist_html}{ex.HIST_END}
 
 <h2>過往月報</h2>{ex.archive_html(OUT_DIR)}
@@ -641,7 +655,15 @@ def history_block(sigs_auto, raw, adj, R, names, since=None):
             + f'<h3 class="h3">燈號進出場明細（照燈號操作的模擬結果）</h3>{detail}'
             + f'<details class="fold"><summary>參考：不看燈號、每月都進場的每期明細</summary>{old}</details>')
     mon = ex.monitor_calc(trades, adj, R, since)
-    X = dict(hero=ex.hero_html(R, now, trades, mon) if now else "", mon=ex.monitor_html(mon), mon_d=mon, trades=trades, now=now)
+    try:
+        de = ex._daily_equity([p for p in periods if p["rows"]], adj, R["hold"])
+        if de is not None:
+            base_, filt_, h_ = de
+            tw_ = R["tw"].reindex(base_.index).ffill().bfill()
+            fx.forward_update(OUT_DIR, dict(strat=filt_, orig=base_, tw=tw_), h_.shift(1).fillna(1))
+    except Exception as e_:  # noqa: BLE001
+        print("前瞻績效記錄略過：", type(e_).__name__, e_)
+    X = dict(fwd=fx.forward_html(OUT_DIR), hero=ex.hero_html(R, now, trades, mon) if now else "", mon=ex.monitor_html(mon), mon_d=mon, trades=trades, now=now)
     return hist, ex.auto_now_html(trades, now, R), (ex.auto_events(trades, now["last"]) if now else []), X
 
 
@@ -679,6 +701,14 @@ def main():
     today = pd.Timestamp.now(tz="Asia/Taipei")
     ym = today.strftime("%Y-%m")
     idx_f = out / "index.html"
+    try:
+        if a.no_fetch:
+            fx.load_flags(out)
+        else:
+            _ids = pd.read_csv(sg.csvpath(cache, "universe"), dtype={"stock_id": str})["stock_id"]
+            print(fx.fetch_flags(_ids, out))
+    except Exception as e_:  # noqa: BLE001
+        print("處置／注意股標記略過：", type(e_).__name__)
     if a.weekly:
         import update_data
 
@@ -701,6 +731,8 @@ def main():
             ex.block_patch(idx_f, ex.HIST_START, ex.HIST_END, f"{ex.HIST_START}{hist_l}{ex.HIST_END}")
             ex.block_patch(idx_f, ex.HERO_START, ex.HERO_END, X["hero"])
             ex.block_patch(idx_f, ex.MON_START, ex.MON_END, X["mon"])
+            if fx.FWD_START in idx_f.read_text(encoding="utf-8"):
+                ex.block_patch(idx_f, fx.FWD_START, fx.FWD_END, X["fwd"])
             ex.block_patch(idx_f, ex.ARCH_START, ex.ARCH_END, ex.archive_html(out))
             if ex.HEALTH_START in idx_f.read_text(encoding="utf-8"):
                 ex.block_patch(idx_f, ex.HEALTH_START, ex.HEALTH_END, ex.health_html(cache))
@@ -784,8 +816,14 @@ def main():
     (out / "regime.html").write_text(regime_page(R), encoding="utf-8")
     L.drop(columns=["rev_yoy_series", "px_series"]).head(30)[["rank", "stock_id", "name", "score", "close", "yoy_3m", "gm_ttm", "cfo_ni", "pe", "mom", "val20"]].to_csv(out / "latest_top30.csv", index=False, encoding="utf-8-sig")
     hold_html = ex.holdings_html(hd, raw, names, out, R["state"])
+    try:
+        rk = fx.rank_history(P, adj, last, WEIGHTS)
+        rank_block = fx.rank_html(rk, L, names, last)
+    except Exception as e_:  # noqa: BLE001
+        print("排名歷史略過：", type(e_).__name__, e_)
+        rank_block = ""
     page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"], hold_html, auto_html, X["hero"], X["mon"], R.get("pending", 0),
-                      [t for t in X["trades"] if t["open"]] if X["now"] else None, bool(X["now"].get("light_on", True)) if X["now"] else True)
+                      [t for t in X["trades"] if t["open"]] if X["now"] else None, bool(X["now"].get("light_on", True)) if X["now"] else True, X["fwd"], rank_block)
     (out / "index.html").write_text(page, encoding="utf-8")
     ymk = pd.Timestamp(last).strftime("%Y-%m")
     if not is_preview:
