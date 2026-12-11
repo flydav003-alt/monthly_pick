@@ -186,7 +186,7 @@ def forward_html(out: Path):
 
 
 # ───────────────────────── 個股排名歷史 ─────────────────────────
-def rank_history(P, adj, last, WEIGHTS, n_months=12, top=15):
+def rank_history(P, adj, last, WEIGHTS, n_months=24, top=15):
     """重算過去每月 11 日後訊號日的完整排名，回傳 DataFrame(date, stock_id, rank, score)；只取各月前 top 名。"""
     tot = sum(WEIGHTS.values())
     cur_m = pd.Timestamp(last).to_period("M")
@@ -220,24 +220,25 @@ def rank_html(hist, L, names, last):
     ym_now = pd.Timestamp(last).strftime("%Y-%m")
     now = pd.DataFrame(dict(ym=ym_now, stock_id=cur["stock_id"], rank=cur["rank"].astype(int), score=cur["score"].astype(float)))
     allh = pd.concat([hist[hist["ym"] != ym_now], now], ignore_index=True) if len(hist) else now
-    months = sorted(allh["ym"].unique())[-12:]
+    months = sorted(allh["ym"].unique())[-24:]
     piv = allh.pivot_table(index="stock_id", columns="ym", values="rank", aggfunc="first")
     if len(months) < 2:
         return ""
-    th = "".join(f"<th>{m[2:].replace('-', '/')}</th>" for m in months)
+    cp = "padding:5px 2px;min-width:26px;font-size:12px;text-align:center"
+    th = "".join(f'<th style="{cp}">{int(m[5:])}<br><small style="color:#a89f88;font-weight:400">{m[2:4] if (m[5:] == "01" or i == 0) else "&nbsp;"}</small></th>' for i, m in enumerate(months))
     trs = ""
     for r in cur.itertuples():
         tds = ""
         for m in months:
             v = piv.loc[r.stock_id, m] if (r.stock_id in piv.index and m in piv.columns) else np.nan
             if pd.isna(v):
-                tds += '<td style="color:#c4bba3">–</td>'
+                tds += f'<td style="{cp};color:#c4bba3">–</td>'
             else:
                 v = int(v)
                 bg = "#f6d9d4;font-weight:700" if v <= 3 else ("#fbeee0" if v <= 10 else "#f4f0e6")
-                tds += f'<td style="background:{bg}">{v}</td>'
-        trs += f'<tr><td class="l"><b>{r.stock_id}</b> {html.escape(str(names.get(r.stock_id, "")))}{badge(r.stock_id)} {klink(r.stock_id)}</td>{tds}</tr>'
-    return (f'<h2>個股排名歷史（現在前 10 名，過去 12 個月）</h2><div class="tw"><table><tr><th class="l">股票</th>{th}</tr>{trs}</table></div>'
-            '<div class="sub" style="margin-top:6px">數字是該月訊號日的名次；紅底＝當月前 3 名（會被選入）、「–」＝當月不在前 15 名。'
+                tds += f'<td style="{cp};background:{bg}">{v}</td>'
+        trs += f'<tr><td class="l" style="position:sticky;left:0;background:#fffdf8;white-space:nowrap;padding:5px 8px;z-index:1"><b>{r.stock_id}</b> {html.escape(str(names.get(r.stock_id, "")))}{badge(r.stock_id)} {klink(r.stock_id)}</td>{tds}</tr>'
+    return (f'<h2>個股排名歷史（現在前 10 名，過去 24 個月）</h2><div class="tw"><table><tr><th class="l" style="position:sticky;left:0;background:#f4ecda;z-index:2">股票</th>{th}</tr>{trs}</table></div>'
+            '<div class="sub" style="margin-top:6px">數字是該月訊號日的名次（上排為月份、下排小字為年份，手機可左右滑動）；紅底＝當月前 3 名（會被選入）、「–」＝當月不在前 15 名。'
             '一直待在前段的股票，代表營收與動能是持續而不是一次性的；剛從「–」衝進前 3 的，通常是單月營收暴增，較容易反轉。'
             '過去月份是用現在的名單與資料重算，僅供參考。</div>')
