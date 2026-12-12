@@ -29,7 +29,6 @@ LIQ_MIN_NTD = 30e6  # 近 20 日平均成交值低於 3,000 萬元就標示
 
 # ───────────────────────── 計算 ─────────────────────────
 import extras as ex
-import fx
 
 
 def compute(cache: Path):
@@ -294,6 +293,43 @@ ul.arch{list-style:none;margin:0;padding:0}ul.arch li{padding:5px 0;border-botto
 
 
 
+NAV_CSS = """
+html{scroll-behavior:smooth}
+.topnav{position:sticky;top:0;z-index:60;display:flex;gap:6px;overflow-x:auto;-webkit-overflow-scrolling:touch;background:rgba(252,248,240,.96);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);padding:8px 2px;margin:12px 0 0;border-bottom:1px solid #e8dfcb;scrollbar-width:none}
+.topnav::-webkit-scrollbar{display:none}
+.topnav a{flex:0 0 auto;text-decoration:none;color:#6b5a30;background:#f4ecda;border:1px solid #e3d6b8;border-radius:20px;padding:5px 15px;font-size:13.5px;font-weight:700;white-space:nowrap}
+.topnav a:hover{background:#efe3c4}.topnav a.act{background:#c9a96b;color:#fff;border-color:#c9a96b}
+h2,.anc{scroll-margin-top:58px}.anc{height:0}
+.expect{background:#fdf0e4;border:1px solid #efd2b0;border-radius:8px;color:#8a4b14;font-size:12.5px;padding:6px 12px;margin:10px 0 0}
+.expect a{color:#8a4b14;font-weight:700}
+details.sec2{background:#fffdf8;border:1px solid #e8dfcb;border-radius:12px;margin:10px 0;padding:0 16px}
+details.sec2>summary{cursor:pointer;font-weight:800;font-size:15.5px;padding:12px 0;color:#5b4d2b;list-style:none}
+details.sec2>summary::-webkit-details-marker{display:none}
+details.sec2>summary::before{content:"▸ ";color:#c9a96b}details.sec2[open]>summary::before{content:"▾ "}
+details.sec2>.box{border:0;border-left:0;padding:0 0 14px;background:none}
+@media(max-width:700px){
+ .topnav a{padding:5px 13px;font-size:13px}
+ .t10 thead{display:none}
+ .t10,.t10 tbody{display:block;background:none;border:0}
+ .t10 tr{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;background:#fffdf8;border:1px solid #e8dfcb;border-radius:12px;padding:10px 12px;margin-bottom:10px}
+ .t10 td{display:flex;justify-content:space-between;align-items:baseline;gap:6px;border:0;padding:4px 8px;white-space:normal;text-align:right;border-radius:6px}
+ .t10 td:first-child{grid-column:1/-1;display:block;text-align:left;font-size:15px;padding:0 0 6px;border-bottom:1px solid #f0e7d2;border-radius:0}
+ .t10 td::before{content:attr(data-l);color:#7a7467;font-size:11.5px;font-weight:400;text-align:left}
+ .t10 td:first-child::before{content:none}
+}
+"""
+NAV_JS = """<script>(function(){
+var ids=['sec-regime','sec-picks','sec-hold','sec-history','sec-help'],links=[].slice.call(document.querySelectorAll('.topnav a')),tk=false;
+function openHelp(){[].forEach.call(document.querySelectorAll('details.sec2'),function(d){d.open=true})}
+function act(){tk=false;var cur=ids[0],i,el;for(i=0;i<ids.length;i++){el=document.getElementById(ids[i]);if(el&&el.getBoundingClientRect().top<=window.innerHeight*0.35)cur=ids[i]}
+ if(window.innerHeight+window.scrollY>=document.body.scrollHeight-4)cur=ids[ids.length-1];
+ links.forEach(function(a){a.classList.toggle('act',a.getAttribute('href')==='#'+cur)})}
+window.addEventListener('scroll',function(){if(!tk){tk=true;requestAnimationFrame(act)}},{passive:true});
+links.forEach(function(a){a.addEventListener('click',function(){if(a.getAttribute('href')==='#sec-help')openHelp()})});
+if(location.hash==='#sec-help')openHelp();act();
+})();</script>"""
+
+
 # ───────────────────────── 燈號：股池 / 大盤 120 日線濾網 ─────────────────────────
 # 規則（A′＋進場確認）：股池等權指數 > 120 日線，或 加權指數 > 120 日線 → 任一成立就持有；兩者都跌破才空手。
 #   出場：兩者都跌破當天收盤就出場（不等確認）。
@@ -514,19 +550,18 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
     _i, _g = str(getattr(r, "industry", "") or ""), str(getattr(r, "group", "") or "")
     ind = f" · {html.escape(_i)}" + (f" › <b>{html.escape(_g)}</b>" if _g else "") if _i else (f" · <b>{html.escape(_g)}</b>" if _g else "")
     return f"""<div class="card top"><div class="rk">第 {int(r.rank)} 名 · {role}</div>
-<div class="nm">{html.escape(str(r.name))}{fx.badge(r.stock_id)}</div><div class="cd">{r.stock_id} {fx.klink(r.stock_id, "📈 K線")}{ind}</div>
+<div class="nm">{html.escape(str(r.name))}</div><div class="cd">{r.stock_id}{ind}</div>
 <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:8px"><div><div class="sc">{r.score:.0f}</div><div class="cd">綜合分(0-100)</div></div>
 <div style="text-align:right"><div class="st">{stars(r.score)}</div><div class="px">收盤 <b>{r.close:,.1f}</b></div><div class="cd">近20日均成交值 {num(r.val20/1e6,0)} 百萬</div></div></div>
 <div style="margin-top:10px">{bars}</div><div class="grid">{grid}</div>
 <div class="sp"><div>近12個月營收年增<br>{spark_bars(rev_yoy)}</div><div>近6個月股價<br>{spark_line(price_series)}</div></div>
-{''.join(f'<div class="warn">⚠ {x}</div>' for x in fl)}{fx.flag_note([r.stock_id]) if role == "買進" else ""}</div>"""
+{''.join(f'<div class="warn">⚠ {x}</div>' for x in fl)}</div>"""
 
 
 OUT_DIR = Path("docs")
-CACHE_DIR = Path("cache")
 
 
-def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html="", reg_pending=0, sim_open=None, light_on=True, fwd_html="", rank_block=""):
+def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html="", reg_pending=0, sim_open=None, light_on=True):
     top3, nxt = L.head(3), L.iloc[3:10]
     ind_count = {}
     for _c in ("industry", "group"):
@@ -552,34 +587,23 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
         for sid in prev_ids:
             if sid not in cur:
                 pr = info(sid)
-                rows += (f'<tr><td class="l sell">賣出</td><td class="l">{sid} {html.escape(str(pr.get("name","")))}{fx.badge(sid)} {fx.klink(sid)}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
+                rows += (f'<tr><td class="l sell">賣出</td><td class="l">{sid} {html.escape(str(pr.get("name","")))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
                          f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">不在本月前 3 名，下一個交易日賣出</td></tr>')
         for r in top3.itertuples():
             if r.stock_id in prev_ids:
                 pr = info(r.stock_id)
-                rows += (f'<tr><td class="l hold">續抱</td><td class="l">{r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
+                rows += (f'<tr><td class="l hold">續抱</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
                          f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">仍在前 3 名（分數 {r.score:.0f}）</td></tr>')
             else:
-                rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">新進前 3 名，分數 {r.score:.0f}</td></tr>'
+                rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">新進前 3 名，分數 {r.score:.0f}</td></tr>'
         src_note = ("上期持股為你的<b>實際記錄</b>" if prev_src == "實際記錄" else "上期持股是<b>策略模擬持倉</b>（照燈號進出，空手月份不持股）" if prev_src == "策略模擬" else "你尚無實際記錄，上期持股是<b>回測模擬</b>（假設你上月已依策略買進）")
         note = f"{src_note}；{"上次訊號日 " + str(prev["date"].iloc[0]) if "date" in prev.columns else "持倉依策略模擬"}。報酬 = 入場日收盤 → 最新收盤，未含股利與交易成本"
     else:
         for r in top3.itertuples():
-            rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">首次執行，分數 {r.score:.0f}</td></tr>'
+            rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">首次執行，分數 {r.score:.0f}</td></tr>'
         note = "尚無上期紀錄"
-    olines = []
-    if prev is not None:
-        for sid in prev["stock_id"]:
-            if sid not in cur:
-                olines.append(f'賣出 {sid} {info(sid).get("name", "")}'.strip())
-    for r in top3.itertuples():
-        if prev is None or r.stock_id not in list(prev["stock_id"]):
-            olines.append(f"買進 {r.stock_id} {r.name}")
-    olines.sort(key=lambda x: 0 if x.startswith("賣") else 1)
     order = (f'<div class="tw"><table><tr><th class="l">動作</th><th class="l">股票</th><th>入場日</th><th>入場價</th><th>最新價</th><th>持有報酬</th><th class="l">原因</th></tr>{rows}</table></div>'
-             f'<div class="sub" style="margin-top:6px">{note}。操作時點：本報告出爐後的下一個交易日，三檔等權重（各 1/3）。更早的紀錄見下方「歷史換股紀錄」。</div>'
-             + fx.copy_btn(olines, "📋 複製換股清單") + (f'<a href="{fx.KLINE}" target="_blank" rel="noopener" style="font-size:13px;color:#1f6fa8">開啟 K 線看盤頁</a>' if olines else "")
-             + fx.flag_note([r.stock_id for r in top3.itertuples()]))
+             f'<div class="sub" style="margin-top:6px">{note}。操作時點：本報告出爐後的下一個交易日，三檔等權重（各 1/3）。更早的紀錄見下方「歷史換股紀錄」。</div>')
 
     if sim_open is not None and not light_on:
         why = "燈號紅燈（股池與大盤都跌破 120 日線）" if not reg_pending else f"燈號已站回 120 日線，但還在進場確認期（第 {reg_pending}/{REG_CONFIRM} 天）"
@@ -591,55 +615,55 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
         return f'class="c-{tier(sc)}"' if pd.notna(sc) else ""
     trs = ""
     for r in L.head(10).itertuples():
-        trs += (f'<tr><td class="l"><b>{int(r.rank)}</b> {r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}<br><small style="color:#8a8473">{html.escape(str(getattr(r, "group", "") or getattr(r, "industry", "")))}</small></td><td><b>{r.score:.0f}</b></td><td>{stars(r.score)}</td>'
-                f'<td {c(0,r.r_s_yoy_3m)}>{r.r_s_yoy_3m:.0f}</td><td {c(0,r.r_g3)}>{r.r_g3:.0f}</td><td {c(0,r.r_g6)}>{r.r_g6:.0f}</td><td {c(0,r.r_mom)}>{r.r_mom if pd.notna(r.r_mom) else 0:.0f}</td>'
-                f'<td>{pct(r.yoy_3m,0,True)}</td><td>{pct(r.gm_ttm,1)}</td><td>{num(r.cfo_ni,2)}x</td><td>{num(r.pe,1) if pd.notna(r.pe) else "虧損"}</td><td>{pct(r.mom,0,True)}</td><td>{r.close:,.1f}</td><td>{num(r.val20/1e6,0)}</td></tr>')
-    table10 = ('<div class="tw"><table><tr><th class="l">股票</th><th>綜合分</th><th>評等</th><th>營收加速<br><small>權重2</small></th><th>現金流</th><th>估值便宜</th><th>動能</th>'
-               '<th>近3月營收年增</th><th>毛利率</th><th>現金流/淨利</th><th>本益比</th><th>6月漲幅</th><th>收盤</th><th>20日均值(百萬)</th></tr>' + trs + '</table></div>'
+        trs += (f'<tr><td class="l"><b>{int(r.rank)}</b> {r.stock_id} {html.escape(str(r.name))}<br><small style="color:#8a8473">{html.escape(str(getattr(r, "group", "") or getattr(r, "industry", "")))}</small></td>'
+                f'<td data-l="綜合分"><b>{r.score:.0f}</b></td><td data-l="評等">{stars(r.score)}</td>'
+                f'<td data-l="營收加速（權重2）" {c(0,r.r_s_yoy_3m)}>{r.r_s_yoy_3m:.0f}</td><td data-l="現金流" {c(0,r.r_g3)}>{r.r_g3:.0f}</td><td data-l="估值便宜" {c(0,r.r_g6)}>{r.r_g6:.0f}</td><td data-l="動能" {c(0,r.r_mom)}>{r.r_mom if pd.notna(r.r_mom) else 0:.0f}</td>'
+                f'<td data-l="近3月營收年增">{pct(r.yoy_3m,0,True)}</td><td data-l="毛利率">{pct(r.gm_ttm,1)}</td><td data-l="現金流/淨利">{num(r.cfo_ni,2)}x</td><td data-l="本益比">{num(r.pe,1) if pd.notna(r.pe) else "虧損"}</td><td data-l="6月漲幅">{pct(r.mom,0,True)}</td><td data-l="收盤">{r.close:,.1f}</td><td data-l="20日均值(百萬)">{num(r.val20/1e6,0)}</td></tr>')
+    table10 = ('<div class="tw"><table class="t10"><thead><tr><th class="l">股票</th><th>綜合分</th><th>評等</th><th>營收加速<br><small>權重2</small></th><th>現金流</th><th>估值便宜</th><th>動能</th>'
+               '<th>近3月營收年增</th><th>毛利率</th><th>現金流/淨利</th><th>本益比</th><th>6月漲幅</th><th>收盤</th><th>20日均值(百萬)</th></tr></thead><tbody>' + trs + '</tbody></table></div>'
                '<div class="sub" style="margin-top:6px">第 4~10 名可作為備選：若前 3 名中有流動性不足或不想持有的標的，可由備選遞補（回測只驗證過嚴格取前 3 名）。</div>')
 
     ym = pd.Timestamp(last).strftime("%Y年%m月")
     red_note = (f'<div class="warn" style="font-size:14px;margin:12px 0 0"><b>{"紅燈" if reg_state == 0 else "進場確認期"}：本月建議空手。</b>下方名單與換股指令是「若要持有」的排名結果，僅供觀察；轉回黃／綠燈、且連續 2 個交易日站穩（確認期結束）再依名單進場。</div>'
                 if (reg_state == 0 or reg_pending) else "")
     html_ = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>每月選股報告 {ym}</title><style>{CSS}{REG_CSS}</style></head><body><div class="wrap">
+<title>每月選股報告 {ym}</title><style>{CSS}{REG_CSS}{NAV_CSS}</style></head><body><div class="wrap">
 <div class="hdr"><div><h1>每月選股報告 · {ym}</h1>
 <div class="sub">訊號日 {pd.Timestamp(last).date()} 收盤 ｜ 股票池 {universe_n} 檔 ｜ 規則 B：2×營收加速 + 現金流 + 估值便宜 + 動能</div></div>
 <div><span class="pill">月報：每月 11 日後第一個週六</span><span class="pill">燈號：每週六更新</span>{"<span class=pill style=background:#fdf0e4;color:#8a4b14>預覽：訊號日早於11日</span>" if pd.Timestamp(last).day < 11 else ""}<span class="pill">最多持有 3 檔等權</span><span class="pill">不設停損</span></div></div>
 
+<nav class="topnav" aria-label="頁面導覽"><a href="#sec-regime">燈號</a><a href="#sec-picks">本月名單</a><a href="#sec-hold">持倉</a><a href="#sec-history">歷史</a><a href="#sec-help">說明</a></nav>
+<div class="expect">回測年化（約 64~68%）是事後挑選出的結果，<b>合理期望約 25%~35%，且仍可能回落 50% 以上</b>；完整限制見「<a href="#sec-help">說明</a>」。</div>
 {hero_html}
-<h2>趨勢燈號</h2>{reg_html}
+<h2 id="sec-regime">趨勢燈號</h2>{reg_html}
 {red_note}
-<h2>本月該買什麼</h2><div class="picks">{cards}</div>
+<h2 id="sec-picks">本月該買什麼</h2><div class="picks">{cards}</div>
 <h2>換股指令</h2>{order}
-{auto_html}
-{mon_html}
-{fwd_html}
-{hold_html}
 <h2>前 10 名候選與關鍵數據</h2>{table10}
+<div id="sec-hold" class="anc"></div>{auto_html}
+{mon_html}
+{hold_html}
 
-{rank_block}
-<h2>歷史換股紀錄</h2>{ex.HIST_START}{hist_html}{ex.HIST_END}
+<h2 id="sec-history">歷史換股紀錄</h2>{ex.HIST_START}{hist_html}{ex.HIST_END}
 
 <h2>過往月報</h2>{ex.archive_html(OUT_DIR)}
 
-<h2>資料健康度</h2>{ex.health_html(CACHE_DIR)}
-
-<h2>這份報告怎麼讀</h2><div class="box"><ul>
+<h2 id="sec-help">說明</h2>
+<details class="sec2"><summary>這份報告怎麼讀</summary><div class="box"><ul>
 <li><b>綜合分</b>：四個因子各自在股票池中排 0~100 百分位，營收加速算 2 份，其餘各 1 份，加權平均。分數是相對排名，不是目標價。</li>
 <li><b>顏色</b>：綠 ≥70、黃 40~70、紅 &lt;40（相對同股票池的位置）。台股慣例，紅色柱＝營收年增為正、綠色柱＝為負。</li>
 <li><b>資料時點</b>：{fresh}</li>
 <li><b>為什麼每月只做一次</b>：營收每月 10 日前才公布，財報每季才更新；回測中持有越久報酬越低，且沒有測過每週或每日換股的優勢，頻繁換股只會增加手續費與證交稅。</li>
-</ul></div>
+</ul></div></details>
 
-<h2>回測摘要與限制（務必閱讀）</h2><div class="box"><ul>
+<details class="sec2"><summary>回測摘要與限制（務必閱讀）</summary><div class="box"><ul>
 <li>2014–2026 回測，每月 11 日後訊號、等權 3 檔、扣手續費與證交稅：年化約 64%、最大回落約 −67%、單月最差約 −28%。全體等權同期約 19%（大盤約 12.5%）。</li>
 <li><b>65% 不能當成預期</b>：此規則是從 2,186 種搭配中事後挑出的最佳組合；以前半段挑選、後半段驗證，只剩約 28%。<b>合理期望約 25%~35%，且仍可能出現 50% 以上的回落</b>。</li>
 <li>停損、停利（−5% 到 −30%、+15% 到 +50%）都讓報酬與 Sharpe 變差，因此規則不設停損，也無法保護你免於大回落；若無法承受，請降低投入資金比例。</li>
 <li>股票池是你挑選的相對強勢股，帶有「事後挑強者」的偏差，會讓回測偏樂觀；另有倖存者偏差（已下市者不在內）。</li>
-<li>只持有 3 檔，單一股票或單一題材（例如記憶體、航運）可以主導績效，請留意上方的集中度與流動性警示。</li></ul></div>
+<li>只持有 3 檔，單一股票或單一題材（例如記憶體、航運）可以主導績效，請留意上方的集中度與流動性警示。</li></ul></div></details>
 <div class="foot">本報告為歷史統計與機械式排名，不是投資建議，不保證未來報酬。資料來源：FinMind、Yahoo Finance；財報以法定公告期限後才視為已知，月營收次月 11 日後視為已知。</div>
-</div></body></html>"""
+</div>{NAV_JS}</body></html>"""
     return html_
 
 
@@ -651,19 +675,10 @@ def history_block(sigs_auto, raw, adj, R, names, since=None):
     detail = ex.auto_detail_html(sigs_auto, trades, names)
     old = render_history(periods, names)
     hist = ((f'<h3 class="h3">績效走勢</h3>{eq_html}' if eq_html else "")
-            + ex.month_diff_html(periods, names)
             + f'<h3 class="h3">燈號進出場明細（照燈號操作的模擬結果）</h3>{detail}'
             + f'<details class="fold"><summary>參考：不看燈號、每月都進場的每期明細</summary>{old}</details>')
     mon = ex.monitor_calc(trades, adj, R, since)
-    try:
-        de = ex._daily_equity([p for p in periods if p["rows"]], adj, R["hold"])
-        if de is not None:
-            base_, filt_, h_ = de
-            tw_ = R["tw"].reindex(base_.index).ffill().bfill()
-            fx.forward_update(OUT_DIR, dict(strat=filt_, orig=base_, tw=tw_), h_.shift(1).fillna(1))
-    except Exception as e_:  # noqa: BLE001
-        print("前瞻績效記錄略過：", type(e_).__name__, e_)
-    X = dict(fwd=fx.forward_html(OUT_DIR), hero=ex.hero_html(R, now, trades, mon) if now else "", mon=ex.monitor_html(mon), mon_d=mon, trades=trades, now=now)
+    X = dict(hero=ex.hero_html(R, now, trades, mon) if now else "", mon=ex.monitor_html(mon), mon_d=mon, trades=trades, now=now)
     return hist, ex.auto_now_html(trades, now, R), (ex.auto_events(trades, now["last"]) if now else []), X
 
 
@@ -694,21 +709,13 @@ def main():
     ap.add_argument("--weekly", action="store_true", help="每週模式：平常只更新燈號；每月 11 日後第一次執行才出完整月報")
     a = ap.parse_args()
     cache, out = Path(a.cache), Path(a.out)
-    global OUT_DIR, CACHE_DIR
-    OUT_DIR, CACHE_DIR = out, cache
+    global OUT_DIR
+    OUT_DIR = out
     (out / "history").mkdir(parents=True, exist_ok=True)
 
     today = pd.Timestamp.now(tz="Asia/Taipei")
     ym = today.strftime("%Y-%m")
     idx_f = out / "index.html"
-    try:
-        if a.no_fetch:
-            fx.load_flags(out)
-        else:
-            _ids = pd.read_csv(sg.csvpath(cache, "universe"), dtype={"stock_id": str})["stock_id"]
-            print(fx.fetch_flags(_ids, out))
-    except Exception as e_:  # noqa: BLE001
-        print("處置／注意股標記略過：", type(e_).__name__)
     if a.weekly:
         import update_data
 
@@ -731,11 +738,7 @@ def main():
             ex.block_patch(idx_f, ex.HIST_START, ex.HIST_END, f"{ex.HIST_START}{hist_l}{ex.HIST_END}")
             ex.block_patch(idx_f, ex.HERO_START, ex.HERO_END, X["hero"])
             ex.block_patch(idx_f, ex.MON_START, ex.MON_END, X["mon"])
-            if fx.FWD_START in idx_f.read_text(encoding="utf-8"):
-                ex.block_patch(idx_f, fx.FWD_START, fx.FWD_END, X["fwd"])
             ex.block_patch(idx_f, ex.ARCH_START, ex.ARCH_END, ex.archive_html(out))
-            if ex.HEALTH_START in idx_f.read_text(encoding="utf-8"):
-                ex.block_patch(idx_f, ex.HEALTH_START, ex.HEALTH_END, ex.health_html(cache))
             ex.block_patch(idx_f, ex.AUTO_START, ex.AUTO_END, auto_l)
             hd = ex.load_holdings(Path(a.holdings))
             ex.holdings_patch(idx_f, ex.holdings_html(hd, raw_l, names_l, out, R["state"]))
@@ -816,14 +819,8 @@ def main():
     (out / "regime.html").write_text(regime_page(R), encoding="utf-8")
     L.drop(columns=["rev_yoy_series", "px_series"]).head(30)[["rank", "stock_id", "name", "score", "close", "yoy_3m", "gm_ttm", "cfo_ni", "pe", "mom", "val20"]].to_csv(out / "latest_top30.csv", index=False, encoding="utf-8-sig")
     hold_html = ex.holdings_html(hd, raw, names, out, R["state"])
-    try:
-        rk = fx.rank_history(P, adj, last, WEIGHTS)
-        rank_block = fx.rank_html(rk, L, names, last)
-    except Exception as e_:  # noqa: BLE001
-        print("排名歷史略過：", type(e_).__name__, e_)
-        rank_block = ""
     page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"], hold_html, auto_html, X["hero"], X["mon"], R.get("pending", 0),
-                      [t for t in X["trades"] if t["open"]] if X["now"] else None, bool(X["now"].get("light_on", True)) if X["now"] else True, X["fwd"], rank_block)
+                      [t for t in X["trades"] if t["open"]] if X["now"] else None, bool(X["now"].get("light_on", True)) if X["now"] else True)
     (out / "index.html").write_text(page, encoding="utf-8")
     ymk = pd.Timestamp(last).strftime("%Y-%m")
     if not is_preview:
