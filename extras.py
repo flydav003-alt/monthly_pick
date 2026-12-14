@@ -259,7 +259,7 @@ _EQ_JS = r"""
 (function(){
 var D=__JSON__, root=document.getElementById('__ID__');
 if(!root||!D.d.length)return;
-var W=720,H=310,pl=8,pr=10,pt=16,pb=24,N=D.d.length,i0=0,i1=N-1,S=D.s,K=S.length;
+var W=720,H=310,pl=8,pr=10,pt=16,pb=24,N=D.d.length,i0=0,i1=N-1,S=D.s,K=S.length,vis=[];for(var z=0;z<K;z++)vis.push(1);
 var svg=root.querySelector('svg.eqmain'),dd=root.querySelector('svg.eqdd'),tip=root.querySelector('.eqtip'),cards=root.querySelector('.eqcards'),info=root.querySelector('.eqinfo');
 var NS='http://www.w3.org/2000/svg',drag=null;
 function up(v){return v>=0?'#c0392b':'#2e7d32'}
@@ -269,7 +269,8 @@ function stat(k){var b=S[k][i0],mx=100,dd=0,v;for(var i=i0;i<=i1;i++){v=S[k][i]/
  var tot=S[k][i1]/b-1,yrs=(i1-i0)/252,ann=yrs>0.3?Math.pow(1+tot,1/yrs)-1:null;return {tot:tot,ann:ann,dd:dd}}
 function draw(){
  var lo=1e9,hi=-1e9,k,i,v,html='';
- for(k=0;k<K;k++){var b=S[k][i0];for(i=i0;i<=i1;i++){v=S[k][i]/b*100;if(v<lo)lo=v;if(v>hi)hi=v}}
+ for(k=0;k<K;k++){if(!vis[k])continue;var b=S[k][i0];for(i=i0;i<=i1;i++){v=S[k][i]/b*100;if(v<lo)lo=v;if(v>hi)hi=v}}
+ if(lo>hi){lo=90;hi=110}
  lo=lo*0.97;hi=hi*1.03;
  function Y(v){return H-pb-(v-lo)/(hi-lo)*(H-pt-pb)}
  var j=i0;while(j<=i1){if(D.h[j]==0){var e=j;while(e<=i1&&D.h[e]==0)e++;html+='<rect x="'+X(j).toFixed(1)+'" y="'+pt+'" width="'+Math.max(X(Math.min(e,i1))-X(j),1).toFixed(1)+'" height="'+(H-pt-pb)+'" fill="#c0392b" opacity=".09"/>';j=e}else j++}
@@ -277,10 +278,10 @@ function draw(){
  var n=i1-i0,lastKey='';
  for(i=i0;i<=i1;i++){var dt=D.d[i],key=n>400?dt.slice(0,4):dt.slice(0,7);if(key!==lastKey){lastKey=key;if(i>i0+2||i===i0){html+='<line x1="'+X(i).toFixed(1)+'" x2="'+X(i).toFixed(1)+'" y1="'+(H-pb)+'" y2="'+(H-pb+4)+'" stroke="#c9bd9f"/><text x="'+(X(i)+2).toFixed(1)+'" y="'+(H-8)+'" font-size="10" fill="#a89f88">'+(n>400?dt.slice(0,4):dt.slice(2,7).replace('-','/'))+'</text>'}}}
  var step=Math.max(1,Math.floor((i1-i0)/900));
- for(k=K-1;k>=0;k--){var b2=S[k][i0],pts=[];for(i=i0;i<=i1;i+=step)pts.push(X(i).toFixed(1)+','+Y(S[k][i]/b2*100).toFixed(1));
+ for(k=K-1;k>=0;k--){if(!vis[k])continue;var b2=S[k][i0],pts=[];for(i=i0;i<=i1;i+=step)pts.push(X(i).toFixed(1)+','+Y(S[k][i]/b2*100).toFixed(1));
   var last=S[k][i1]/b2*100;if((i1-i0)%step)pts.push(X(i1).toFixed(1)+','+Y(last).toFixed(1));
   html+='<polyline fill="none" stroke="'+D.c[k]+'" stroke-width="'+D.w[k]+'" '+(D.dash[k]?'stroke-dasharray="4 3" ':'')+'stroke-linejoin="round" points="'+pts.join(' ')+'"/>'}
- var mk='';for(i=i0+1;i<=i1;i++){if(D.h[i]!==D.h[i-1]){var mx=X(i),my=Y(S[1][i]/S[1][i0]*100);
+ var mk='';for(i=i0+1;i<=i1&&vis[1];i++){if(D.h[i]!==D.h[i-1]){var mx=X(i),my=Y(S[1][i]/S[1][i0]*100);
   mk+=D.h[i]==0?'<path d="M'+(mx-5)+','+(my-12)+' L'+(mx+5)+','+(my-12)+' L'+mx+','+(my-4)+' Z" fill="#2e7d32"><title>'+D.d[i]+' 出場（紅燈）</title></path>':'<path d="M'+mx+','+(my+4)+' L'+(mx-5)+','+(my+12)+' L'+(mx+5)+','+(my+12)+' Z" fill="#c0392b"><title>'+D.d[i]+' 進場（站回確認）</title></path>'}}
  html+=mk;
  svg.innerHTML=html+'<rect id="eqsel" y="'+pt+'" height="'+(H-pt-pb)+'" fill="#1f6fa8" opacity=".15" style="display:none"/><line id="eqcur" y1="'+pt+'" y2="'+(H-pb)+'" stroke="#8a8473" stroke-dasharray="2 2" style="display:none"/>';
@@ -289,11 +290,11 @@ function draw(){
  var dh='<line x1="'+pl+'" x2="'+(W-pr)+'" y1="10" y2="10" stroke="#c9bd9f"/>';
  for(var gq=-0.1;gq>dmin;gq-=0.1){dh+='<line x1="'+pl+'" x2="'+(W-pr)+'" y1="'+YD(gq).toFixed(1)+'" y2="'+YD(gq).toFixed(1)+'" stroke="#eadfc6"/><text x="'+(pl+2)+'" y="'+(YD(gq)-2).toFixed(1)+'" font-size="10" fill="#a89f88">'+(gq*100).toFixed(0)+'%</text>'}
  var ap=[];for(i=0;i<=i1-i0;i+=step)ap.push(X(i0+i).toFixed(1)+','+YD(dl[1][i]).toFixed(1));
- dh+='<polygon fill="#1f6fa8" opacity=".12" points="'+X(i0).toFixed(1)+',10 '+ap.join(' ')+' '+X(i1).toFixed(1)+','+YD(dl[1][i1-i0]).toFixed(1)+' '+X(i1).toFixed(1)+',10"/>';
- for(k=K-1;k>=0;k--){var dp=[];for(i=0;i<=i1-i0;i+=step)dp.push(X(i0+i).toFixed(1)+','+YD(dl[k][i]).toFixed(1));dp.push(X(i1).toFixed(1)+','+YD(dl[k][i1-i0]).toFixed(1));
+ if(vis[1])dh+='<polygon fill="#1f6fa8" opacity=".12" points="'+X(i0).toFixed(1)+',10 '+ap.join(' ')+' '+X(i1).toFixed(1)+','+YD(dl[1][i1-i0]).toFixed(1)+' '+X(i1).toFixed(1)+',10"/>';
+ for(k=K-1;k>=0;k--){if(!vis[k])continue;var dp=[];for(i=0;i<=i1-i0;i+=step)dp.push(X(i0+i).toFixed(1)+','+YD(dl[k][i]).toFixed(1));dp.push(X(i1).toFixed(1)+','+YD(dl[k][i1-i0]).toFixed(1));
   dh+='<polyline fill="none" stroke="'+D.c[k]+'" stroke-width="'+(k==1?2:1.2)+'" '+(D.dash[k]?'stroke-dasharray="4 3" ':'')+'points="'+dp.join(' ')+'"/>'}
  dd.innerHTML=dh;
- var ch='';for(k=0;k<K;k++){var st=stat(k);ch+='<div class="card"><div class="cd"><span class="dot" style="background:'+D.c[k]+'"></span>'+D.n[k]+'</div><div class="sc" style="font-size:25px;color:'+up(st.tot)+'">'+pc(st.tot)+'</div><div class="cd">'+(st.ann===null?'區間太短不算年化':'年化 '+pc(st.ann))+' · 最大回落 <b style="color:#2e7d32">'+(st.dd*100).toFixed(0)+'%</b></div></div>'}
+ var ch='';for(k=0;k<K;k++){var st=stat(k);ch+='<div class="card" style="'+(vis[k]?'':'opacity:.35')+'"><div class="cd"><span class="dot" style="background:'+D.c[k]+'"></span>'+D.n[k]+'</div><div class="sc" style="font-size:25px;color:'+up(st.tot)+'">'+pc(st.tot)+'</div><div class="cd">'+(st.ann===null?'區間太短不算年化':'年化 '+pc(st.ann))+' · 最大回落 <b style="color:#2e7d32">'+(st.dd*100).toFixed(0)+'%</b></div></div>'}
  cards.innerHTML=ch;
  info.innerHTML='檢視區間 <b>'+D.d[i0]+' ~ '+D.d[i1]+'</b>（約 '+((i1-i0)/252).toFixed(1)+' 年，共 '+(i1-i0+1)+' 個交易日）；圖中淨值已重設為區間起點 = 100。'
 }
@@ -302,14 +303,16 @@ svg.addEventListener('pointerdown',function(ev){drag={a:idxAt(ev),b:idxAt(ev)};s
 svg.addEventListener('pointermove',function(ev){var i=idxAt(ev),cur=svg.querySelector('#eqcur'),sel=svg.querySelector('#eqsel');
  if(drag){drag.b=i;var x0=X(Math.min(drag.a,drag.b)),x1=X(Math.max(drag.a,drag.b));sel.style.display='';sel.setAttribute('x',x0);sel.setAttribute('width',Math.max(x1-x0,1));return}
  cur.style.display='';cur.setAttribute('x1',X(i));cur.setAttribute('x2',X(i));
- var t='<b>'+D.d[i]+'</b>'+(D.h[i]==0?' <span style="color:#c0392b">紅燈空手</span>':'');for(var k=0;k<K;k++){t+='<br><span style="color:'+D.c[k]+'">●</span> '+D.n[k]+' '+(S[k][i]/S[k][i0]*100).toFixed(1)}
+ var t='<b>'+D.d[i]+'</b>'+(D.h[i]==0?' <span style="color:#c0392b">紅燈空手</span>':'');for(var k=0;k<K;k++){if(!vis[k])continue;t+='<br><span style="color:'+D.c[k]+'">●</span> '+D.n[k]+' '+(S[k][i]/S[k][i0]*100).toFixed(1)}
  tip.innerHTML=t;tip.style.display='block';var r=svg.getBoundingClientRect(),px=(X(i)/W)*r.width;tip.style.left=(px>r.width*0.6?px-tip.offsetWidth-10:px+10)+'px'});
 svg.addEventListener('pointerleave',function(){tip.style.display='none';var c=svg.querySelector('#eqcur');if(c)c.style.display='none'});
 svg.addEventListener('pointerup',function(){if(!drag)return;var a=Math.min(drag.a,drag.b),b=Math.max(drag.a,drag.b);drag=null;if(b-a>=5){i0=a;i1=b}draw()});
 root.zoomTo=function(ym){var a=-1,b=-1;for(var q=0;q<N;q++){if(D.d[q].slice(0,7)===ym){if(a<0)a=q;b=q}}if(a<0)return;i0=Math.max(a-3,0);i1=Math.min(b+3,N-1);draw();root.scrollIntoView({behavior:'smooth',block:'start'})};
 function setBack(days){i1=N-1;i0=days?Math.max(0,N-1-days):0;draw()}
 var btns=root.querySelectorAll('button[data-d]');for(var q=0;q<btns.length;q++)btns[q].addEventListener('click',function(){setBack(+this.getAttribute('data-d'))});
-draw();
+var lg=root.querySelectorAll('.eqleg button');function paintLg(){for(var q=0;q<lg.length;q++){var k=+lg[q].getAttribute('data-k');lg[q].style.opacity=vis[k]?1:.4;lg[q].style.textDecoration=vis[k]?'none':'line-through'}}
+for(var q2=0;q2<lg.length;q2++)lg[q2].addEventListener('click',function(){var k=+this.getAttribute('data-k');vis[k]=vis[k]?0:1;paintLg();draw()});
+paintLg();draw();
 })();
 """
 
@@ -377,22 +380,26 @@ def equity_html(periods, adj, R):
     tw = R["tw"].reindex(base.index).ffill().bfill()
     if len(base) < 30:
         return ""
+    pool = R["pool"].reindex(base.index).ffill().bfill()
+    pool = pool / pool.iloc[0] * 100
     data = dict(
         d=[x.strftime("%Y-%m-%d") for x in base.index],
-        s=[[round(float(v), 2) for v in x.values] for x in (base, filt, tw)],
+        s=[[round(float(v), 2) for v in x.values] for x in (base, filt, tw, pool)],
         h=[int(v > 0) for v in h.shift(1).fillna(1).values],
-        n=["規則 B 原版（不看燈號）", "規則 B ＋ 趨勢燈號", "加權指數（買進持有）"],
-        c=["#8a6d1f", "#1f6fa8", "#9a9384"], w=[1.8, 2.4, 1.4], dash=[0, 0, 1])
+        n=["規則 B 原版（不看燈號）", "規則 B ＋ 趨勢燈號", "加權指數（買進持有）", "股池等權（買進持有）"],
+        c=["#8a6d1f", "#1f6fa8", "#9a9384", "#6a9a5a"], w=[1.8, 2.4, 1.4, 1.4], dash=[0, 0, 1, 1])
     uid = "eq" + base.index[-1].strftime("%y%m%d")
     heat = monthly_heat_html(filt, h, uid)
     js = _EQ_JS.replace("__JSON__", json.dumps(data, separators=(",", ":"))).replace("__ID__", uid)
     bt = 'style="border:1px solid #d9cfb8;background:#fffdf8;border-radius:16px;padding:3px 12px;font-size:12.5px;cursor:pointer;color:#6b5a30;margin-right:6px"'
+    leg = "".join(f'<button type="button" data-k="{k}" style="border:1px solid #d9cfb8;background:#fffdf8;border-radius:16px;padding:3px 12px;font-size:12.5px;cursor:pointer;color:#4a463c;margin:0 6px 4px 0"><span class="dot" style="background:{c}"></span>{n}</button>'
+                  for k, (n, c) in enumerate(zip(data["n"], data["c"])))
     ctrl = "".join(f'<button type="button" data-d="{d}" {bt}>{t}</button>' for t, d in (("全部", 0), ("近 3 年", 756), ("近 2 年", 504), ("近 1 年", 252), ("近 6 個月", 126), ("近 3 個月", 63)))
     note = ('<div class="sub">淨值已扣估算手續費與證交稅；粉紅底色 = 燈號紅燈（空手）期間，以收盤判斷、隔日生效。藍線是目前實際採用的策略（規則 B＋燈號）。'
             '期間多數為回測模擬，且期間短，只能看相對表現，年化數字僅供參考。</div>')
     return (f'<div id="{uid}"><div class="card" style="padding:12px 14px;position:relative"><div class="cd" style="margin-bottom:6px"><b>淨值走勢</b>　<span style="font-size:12.5px;color:#6b5a30">'
             f'<b>在圖上按住拖曳框選一段時間，就會放大只看那一段</b>（手機也可以橫向拖曳）；滑過圖上任一天會顯示當天各線數值。</span></div>'
-            f'<div style="margin-bottom:6px">{ctrl}</div>'
+            f'<div style="margin-bottom:6px">{ctrl}</div><div class="eqleg" style="margin-bottom:6px"><span class="sub">點一下顯示／隱藏：</span>{leg}</div>'
             f'<svg class="eqmain" viewBox="0 0 720 310" width="100%" style="display:block;cursor:crosshair;touch-action:pan-y;user-select:none"></svg>'
             f'<div class="sub" style="margin:4px 0 2px">下方為<b>回撤曲線</b>（自區間內高點回落的幅度，越往下越痛）；主圖上 <span style="color:#c0392b">▲</span> 是燈號版站回確認後進場、<span style="color:#2e7d32">▼</span> 是紅燈出場，滑鼠停在三角形上會顯示日期。</div>'
             f'<svg class="eqdd" viewBox="0 0 720 96" width="100%" style="display:block"></svg>'

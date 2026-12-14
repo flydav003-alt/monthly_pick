@@ -279,6 +279,10 @@ ul.arch{list-style:none;margin:0;padding:0}ul.arch li{padding:5px 0;border-botto
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:middle}
 .h3{font-size:15px;margin:18px 0 8px;color:#6b5a30}.chg{background:#fdf0e4;border:1px solid #efd2b0;border-left:6px solid #d9a21b;border-radius:10px;padding:9px 14px;font-size:14px;margin-bottom:10px;color:#7a4a10}
 .chg.red{border-left-color:#c0392b;background:#fdecea;color:#8c2a20}.chg.green{border-left-color:#2e7d32;background:#eaf5e8;color:#245c27}
+html{scroll-behavior:smooth}[id^=s-]{scroll-margin-top:56px}
+.nav{position:sticky;top:0;z-index:50;background:rgba(252,248,240,.94);backdrop-filter:blur(6px);margin:10px -4px 0;padding:8px 4px;border-bottom:1px solid #eadfc6;display:flex;gap:6px;overflow-x:auto;white-space:nowrap;-webkit-overflow-scrolling:touch}
+.nav a{flex:none;text-decoration:none;color:#6b5a30;background:#f4ecda;border:1px solid #e3d6b8;border-radius:18px;padding:4px 13px;font-size:13px}.nav a:active,.nav a:hover{background:#ecdfbd}
+details.sec{margin-top:26px;background:#fffdf8;border:1px solid #e8dfcb;border-radius:12px;padding:2px 16px}details.sec summary{cursor:pointer;font-size:17px;font-weight:700;padding:12px 0;color:#4a463c}details.sec[open] summary{border-bottom:1px solid #f0e7d2;margin-bottom:10px}
 @media(max-width:900px){.picks{grid-template-columns:1fr}.picks.stat3{grid-template-columns:1fr !important}}
 @media(max-width:700px){
  body{padding:16px 10px 44px}h1{font-size:22px}h2{font-size:17px;margin:28px 0 10px}
@@ -289,6 +293,11 @@ ul.arch{list-style:none;margin:0;padding:0}ul.arch li{padding:5px 0;border-botto
  .period{padding:9px 10px}.ph{flex-direction:column;gap:3px}.pr{margin-left:0;display:block}
  .bl{width:84px}.sp{flex-direction:column;gap:6px}
  .box{padding:11px 13px;font-size:13px}
+ .t10 tr{display:block;background:#fffdf8;border:1px solid #e8dfcb;border-radius:12px;margin:0 0 10px;padding:6px 10px}
+ .t10 tr.h{display:none}.t10,.t10 tbody{display:block;border:0;background:none}
+ .t10 td{display:flex;justify-content:space-between;align-items:center;gap:10px;border:0;padding:3px 2px;white-space:normal;font-size:13px}
+ .t10 td::before{content:attr(data-l);color:#8a8473;font-size:12px}
+ .t10 td.l{display:block;font-size:15px;border-bottom:1px solid #f0e7d2;padding:4px 2px 7px;margin-bottom:4px}.t10 td.l::before{content:none}
 }
 """
 
@@ -591,10 +600,14 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
         return f'class="c-{tier(sc)}"' if pd.notna(sc) else ""
     trs = ""
     for r in L.head(10).itertuples():
-        trs += (f'<tr><td class="l"><b>{int(r.rank)}</b> {r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}<br><small style="color:#8a8473">{html.escape(str(getattr(r, "group", "") or getattr(r, "industry", "")))}</small></td><td><b>{r.score:.0f}</b></td><td>{stars(r.score)}</td>'
-                f'<td {c(0,r.r_s_yoy_3m)}>{r.r_s_yoy_3m:.0f}</td><td {c(0,r.r_g3)}>{r.r_g3:.0f}</td><td {c(0,r.r_g6)}>{r.r_g6:.0f}</td><td {c(0,r.r_mom)}>{r.r_mom if pd.notna(r.r_mom) else 0:.0f}</td>'
-                f'<td>{pct(r.yoy_3m,0,True)}</td><td>{pct(r.gm_ttm,1)}</td><td>{num(r.cfo_ni,2)}x</td><td>{num(r.pe,1) if pd.notna(r.pe) else "虧損"}</td><td>{pct(r.mom,0,True)}</td><td>{r.close:,.1f}</td><td>{num(r.val20/1e6,0)}</td></tr>')
-    table10 = ('<div class="tw"><table><tr><th class="l">股票</th><th>綜合分</th><th>評等</th><th>營收加速<br><small>權重2</small></th><th>現金流</th><th>估值便宜</th><th>動能</th>'
+        L_ = lambda lab, v, cl="": f'<td data-l="{lab}" {cl}>{v}</td>'
+        trs += (f'<tr><td class="l"><b>{int(r.rank)}</b> {r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}<br><small style="color:#8a8473">{html.escape(str(getattr(r, "group", "") or getattr(r, "industry", "")))}</small></td>'
+                + L_("綜合分", f"<b>{r.score:.0f}</b>") + L_("評等", stars(r.score))
+                + L_("營收加速（權重2）", f"{r.r_s_yoy_3m:.0f}", c(0, r.r_s_yoy_3m)) + L_("現金流", f"{r.r_g3:.0f}", c(0, r.r_g3)) + L_("估值便宜", f"{r.r_g6:.0f}", c(0, r.r_g6))
+                + L_("動能", f"{r.r_mom if pd.notna(r.r_mom) else 0:.0f}", c(0, r.r_mom))
+                + L_("近3月營收年增", pct(r.yoy_3m, 0, True)) + L_("毛利率", pct(r.gm_ttm, 1)) + L_("現金流/淨利", f"{num(r.cfo_ni, 2)}x")
+                + L_("本益比", num(r.pe, 1) if pd.notna(r.pe) else "虧損") + L_("6月漲幅", pct(r.mom, 0, True)) + L_("收盤", f"{r.close:,.1f}") + L_("20日均值(百萬)", num(r.val20 / 1e6, 0)) + '</tr>')
+    table10 = ('<div class="tw"><table class="t10"><tr class="h"><th class="l">股票</th><th>綜合分</th><th>評等</th><th>營收加速<br><small>權重2</small></th><th>現金流</th><th>估值便宜</th><th>動能</th>'
                '<th>近3月營收年增</th><th>毛利率</th><th>現金流/淨利</th><th>本益比</th><th>6月漲幅</th><th>收盤</th><th>20日均值(百萬)</th></tr>' + trs + '</table></div>'
                '<div class="sub" style="margin-top:6px">第 4~10 名可作為備選：若前 3 名中有流動性不足或不想持有的標的，可由備選遞補（回測只驗證過嚴格取前 3 名）。</div>')
 
@@ -608,36 +621,38 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 <div><span class="pill">月報：每月 11 日後第一個週六</span><span class="pill">燈號：每週六更新</span>{"<span class=pill style=background:#fdf0e4;color:#8a4b14>預覽：訊號日早於11日</span>" if pd.Timestamp(last).day < 11 else ""}<span class="pill">最多持有 3 檔等權</span><span class="pill">不設停損</span></div></div>
 
 {hero_html}
-<h2>趨勢燈號</h2>{reg_html}
+<div class="nav"><a href="#s-light">燈號</a><a href="#s-pick">本月名單</a><a href="#s-order">換股指令</a><a href="#s-hold">持倉</a><a href="#s-fwd">前瞻績效</a><a href="#s-top10">前10名</a><a href="#s-rank">排名歷史</a><a href="#s-hist">歷史／績效</a><a href="#s-read">說明與限制</a></div>
+<div class="sub" style="margin:8px 0 0">合理預期年化約 <b>15–30%</b>，仍可能出現 <b>50% 以上</b>的回落；回測的 60% 以上是事後挑選的結果，已高估（細節見最下方「回測摘要與限制」）。</div>
+<h2 id="s-light">趨勢燈號</h2>{reg_html}
 {red_note}
-<h2>本月該買什麼</h2><div class="picks">{cards}</div>
-<h2>換股指令</h2>{order}
-{auto_html}
+<h2 id="s-pick">本月該買什麼</h2><div class="picks">{cards}</div>
+<h2 id="s-order">換股指令</h2>{order}
+<a id="s-hold"></a>{auto_html}
 {mon_html}
-{fwd_html}
+<a id="s-fwd"></a>{fwd_html}
 {hold_html}
-<h2>前 10 名候選與關鍵數據</h2>{table10}
+<h2 id="s-top10">前 10 名候選與關鍵數據</h2>{table10}
 
-{rank_block}
-<h2>歷史換股紀錄</h2>{ex.HIST_START}{hist_html}{ex.HIST_END}
+<a id="s-rank"></a>{rank_block}
+<h2 id="s-hist">歷史換股紀錄</h2>{ex.HIST_START}{hist_html}{ex.HIST_END}
 
 <h2>過往月報</h2>{ex.archive_html(OUT_DIR)}
 
 <h2>資料健康度</h2>{ex.health_html(CACHE_DIR)}
 
-<h2>這份報告怎麼讀</h2><div class="box"><ul>
+<a id="s-read"></a><details class="sec"><summary>這份報告怎麼讀（點開）</summary><div class="box"><ul>
 <li><b>綜合分</b>：四個因子各自在股票池中排 0~100 百分位，營收加速算 2 份，其餘各 1 份，加權平均。分數是相對排名，不是目標價。</li>
 <li><b>顏色</b>：綠 ≥70、黃 40~70、紅 &lt;40（相對同股票池的位置）。台股慣例，紅色柱＝營收年增為正、綠色柱＝為負。</li>
 <li><b>資料時點</b>：{fresh}</li>
 <li><b>為什麼每月只做一次</b>：營收每月 10 日前才公布，財報每季才更新；回測中持有越久報酬越低，且沒有測過每週或每日換股的優勢，頻繁換股只會增加手續費與證交稅。</li>
-</ul></div>
+</ul></div></details>
 
-<h2>回測摘要與限制（務必閱讀）</h2><div class="box"><ul>
+<details class="sec"><summary>回測摘要與限制（務必閱讀，點開）</summary><div class="box"><ul>
 <li>2014–2026 回測，每月 11 日後訊號、等權 3 檔、扣手續費與證交稅：年化約 64%、最大回落約 −67%、單月最差約 −28%。全體等權同期約 19%（大盤約 12.5%）。</li>
 <li><b>65% 不能當成預期</b>：此規則是從 2,186 種搭配中事後挑出的最佳組合；以前半段挑選、後半段驗證，只剩約 28%。<b>合理期望約 25%~35%，且仍可能出現 50% 以上的回落</b>。</li>
 <li>停損、停利（−5% 到 −30%、+15% 到 +50%）都讓報酬與 Sharpe 變差，因此規則不設停損，也無法保護你免於大回落；若無法承受，請降低投入資金比例。</li>
 <li>股票池是你挑選的相對強勢股，帶有「事後挑強者」的偏差，會讓回測偏樂觀；另有倖存者偏差（已下市者不在內）。</li>
-<li>只持有 3 檔，單一股票或單一題材（例如記憶體、航運）可以主導績效，請留意上方的集中度與流動性警示。</li></ul></div>
+<li>只持有 3 檔，單一股票或單一題材（例如記憶體、航運）可以主導績效，請留意上方的集中度與流動性警示。</li></ul></div></details>
 <div class="foot">本報告為歷史統計與機械式排名，不是投資建議，不保證未來報酬。資料來源：FinMind、Yahoo Finance；財報以法定公告期限後才視為已知，月營收次月 11 日後視為已知。</div>
 </div></body></html>"""
     return html_
