@@ -280,8 +280,8 @@ ul.arch{list-style:none;margin:0;padding:0}ul.arch li{padding:5px 0;border-botto
 .h3{font-size:15px;margin:18px 0 8px;color:#6b5a30}.chg{background:#fdf0e4;border:1px solid #efd2b0;border-left:6px solid #d9a21b;border-radius:10px;padding:9px 14px;font-size:14px;margin-bottom:10px;color:#7a4a10}
 .chg.red{border-left-color:#c0392b;background:#fdecea;color:#8c2a20}.chg.green{border-left-color:#2e7d32;background:#eaf5e8;color:#245c27}
 html{scroll-behavior:smooth}[id^=s-]{scroll-margin-top:56px}
-.nav{position:sticky;top:0;z-index:50;background:rgba(252,248,240,.94);backdrop-filter:blur(6px);margin:10px -4px 0;padding:8px 4px;border-bottom:1px solid #eadfc6;display:flex;gap:6px;overflow-x:auto;white-space:nowrap;-webkit-overflow-scrolling:touch}
-.nav a{flex:none;text-decoration:none;color:#6b5a30;background:#f4ecda;border:1px solid #e3d6b8;border-radius:18px;padding:4px 13px;font-size:13px}.nav a:active,.nav a:hover{background:#ecdfbd}
+.nav{position:sticky;top:0;z-index:50;background:rgba(252,248,240,.95);backdrop-filter:blur(6px);margin:10px -4px 0;padding:8px 4px;border-bottom:1px solid #eadfc6;display:flex;gap:6px}
+.nav button{flex:1;min-width:0;cursor:pointer;color:#6b5a30;background:#f4ecda;border:1px solid #e3d6b8;border-radius:18px;padding:7px 4px;font-size:14px;font-family:inherit;white-space:nowrap}.nav button.on{background:#c9a96b;border-color:#c9a96b;color:#fff;font-weight:700}
 details.sec{margin-top:26px;background:#fffdf8;border:1px solid #e8dfcb;border-radius:12px;padding:2px 16px}details.sec summary{cursor:pointer;font-size:17px;font-weight:700;padding:12px 0;color:#4a463c}details.sec[open] summary{border-bottom:1px solid #f0e7d2;margin-bottom:10px}
 @media(max-width:900px){.picks{grid-template-columns:1fr}.picks.stat3{grid-template-columns:1fr !important}}
 @media(max-width:700px){
@@ -621,20 +621,20 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 <div><span class="pill">月報：每月 11 日後第一個週六</span><span class="pill">燈號：每週六更新</span>{"<span class=pill style=background:#fdf0e4;color:#8a4b14>預覽：訊號日早於11日</span>" if pd.Timestamp(last).day < 11 else ""}<span class="pill">最多持有 3 檔等權</span><span class="pill">不設停損</span></div></div>
 
 {hero_html}
-<div class="nav"><a href="#s-light">燈號</a><a href="#s-pick">本月名單</a><a href="#s-order">換股指令</a><a href="#s-hold">持倉</a><a href="#s-fwd">前瞻績效</a><a href="#s-top10">前10名</a><a href="#s-rank">排名歷史</a><a href="#s-hist">歷史／績效</a><a href="#s-read">說明與限制</a></div>
-<div class="sub" style="margin:8px 0 0">合理預期年化約 <b>15–30%</b>，仍可能出現 <b>50% 以上</b>的回落；回測的 60% 以上是事後挑選的結果，已高估（細節見最下方「回測摘要與限制」）。</div>
-<h2 id="s-light">趨勢燈號</h2>{reg_html}
+<div class="nav" id="tabnav"><button type="button" data-t="1">今日操作</button><button type="button" data-t="2">持倉追蹤</button><button type="button" data-t="3">候選排名</button><button type="button" data-t="4">歷史說明</button></div>
+<div class="sub" style="margin:8px 0 0">合理預期年化約 <b>15–30%</b>，仍可能出現 <b>50% 以上</b>的回落；回測的 60% 以上是事後挑選的結果，已高估（細節見「歷史說明」分頁的「回測摘要與限制」）。</div>
+<div class="tabp" data-t="1"><h2 id="s-light" style="margin-top:22px">趨勢燈號</h2>{reg_html}
 {red_note}
 <h2 id="s-pick">本月該買什麼</h2><div class="picks">{cards}</div>
-<h2 id="s-order">換股指令</h2>{order}
-<a id="s-hold"></a>{auto_html}
+<h2 id="s-order">換股指令</h2>{order}</div>
+<div class="tabp" data-t="2" style="display:none"><a id="s-hold"></a>{auto_html}
 {mon_html}
 <a id="s-fwd"></a>{fwd_html}
-{hold_html}
-<h2 id="s-top10">前 10 名候選與關鍵數據</h2>{table10}
+{hold_html}</div>
+<div class="tabp" data-t="3" style="display:none"><h2 id="s-top10" style="margin-top:22px">前 10 名候選與關鍵數據</h2>{table10}
 
-<a id="s-rank"></a>{rank_block}
-<h2 id="s-hist">歷史換股紀錄</h2>{ex.HIST_START}{hist_html}{ex.HIST_END}
+<a id="s-rank"></a>{rank_block}</div>
+<div class="tabp" data-t="4" style="display:none"><h2 id="s-hist" style="margin-top:22px">歷史換股紀錄</h2>{ex.HIST_START}{hist_html}{ex.HIST_END}
 
 <h2>過往月報</h2>{ex.archive_html(OUT_DIR)}
 
@@ -652,9 +652,16 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 <li><b>65% 不能當成預期</b>：此規則是從 2,186 種搭配中事後挑出的最佳組合；以前半段挑選、後半段驗證，只剩約 28%。<b>合理期望約 25%~35%，且仍可能出現 50% 以上的回落</b>。</li>
 <li>停損、停利（−5% 到 −30%、+15% 到 +50%）都讓報酬與 Sharpe 變差，因此規則不設停損，也無法保護你免於大回落；若無法承受，請降低投入資金比例。</li>
 <li>股票池是你挑選的相對強勢股，帶有「事後挑強者」的偏差，會讓回測偏樂觀；另有倖存者偏差（已下市者不在內）。</li>
-<li>只持有 3 檔，單一股票或單一題材（例如記憶體、航運）可以主導績效，請留意上方的集中度與流動性警示。</li></ul></div></details>
+<li>只持有 3 檔，單一股票或單一題材（例如記憶體、航運）可以主導績效，請留意上方的集中度與流動性警示。</li></ul></div></details></div>
 <div class="foot">本報告為歷史統計與機械式排名，不是投資建議，不保證未來報酬。資料來源：FinMind、Yahoo Finance；財報以法定公告期限後才視為已知，月營收次月 11 日後視為已知。</div>
-</div></body></html>"""
+</div><script>(function(){{var nav=document.getElementById('tabnav');if(!nav)return;var bs=nav.querySelectorAll('button'),ps=document.querySelectorAll('.tabp');
+function show(t,keep){{for(var i=0;i<bs.length;i++){{var on=bs[i].getAttribute('data-t')===t;bs[i].className=on?'on':'';}}
+ for(var j=0;j<ps.length;j++)ps[j].style.display=ps[j].getAttribute('data-t')===t?'block':'none';
+ try{{history.replaceState(null,'','#t'+t)}}catch(e){{}}
+ if(!keep){{var y=nav.getBoundingClientRect().top+window.pageYOffset-4;if(window.pageYOffset>y)window.scrollTo(0,y)}}
+ window.dispatchEvent(new Event('resize'))}}
+for(var i=0;i<bs.length;i++)bs[i].addEventListener('click',function(){{show(this.getAttribute('data-t'))}});
+var m=/^#t([1-4])$/.exec(location.hash);show(m?m[1]:'1',true);window.addEventListener('hashchange',function(){{var h=/^#t([1-4])$/.exec(location.hash);if(h)show(h[1],true)}})}})();</script></body></html>"""
     return html_
 
 
