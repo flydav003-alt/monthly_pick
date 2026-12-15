@@ -627,14 +627,14 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 {red_note}
 <h2 id="s-pick">本月該買什麼</h2><div class="picks">{cards}</div>
 <h2 id="s-order">換股指令</h2>{order}</div>
-<div class="tabp" data-t="2" style="display:none"><a id="s-hold"></a>{auto_html}
+<div class="tabp" data-t="2"><a id="s-hold"></a>{auto_html}
 {mon_html}
 <a id="s-fwd"></a>{fwd_html}
 {hold_html}</div>
-<div class="tabp" data-t="3" style="display:none"><h2 id="s-top10" style="margin-top:22px">前 10 名候選與關鍵數據</h2>{table10}
+<div class="tabp" data-t="3"><h2 id="s-top10" style="margin-top:22px">前 10 名候選與關鍵數據</h2>{table10}
 
 <a id="s-rank"></a>{rank_block}</div>
-<div class="tabp" data-t="4" style="display:none"><h2 id="s-hist" style="margin-top:22px">歷史換股紀錄</h2>{ex.HIST_START}{hist_html}{ex.HIST_END}
+<div class="tabp" data-t="4"><h2 id="s-hist" style="margin-top:22px">歷史換股紀錄</h2>{ex.HIST_START}{hist_html}{ex.HIST_END}
 
 <h2>過往月報</h2>{ex.archive_html(OUT_DIR)}
 
@@ -655,13 +655,12 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 <li>只持有 3 檔，單一股票或單一題材（例如記憶體、航運）可以主導績效，請留意上方的集中度與流動性警示。</li></ul></div></details></div>
 <div class="foot">本報告為歷史統計與機械式排名，不是投資建議，不保證未來報酬。資料來源：FinMind、Yahoo Finance；財報以法定公告期限後才視為已知，月營收次月 11 日後視為已知。</div>
 </div><script>(function(){{var nav=document.getElementById('tabnav');if(!nav)return;var bs=nav.querySelectorAll('button'),ps=document.querySelectorAll('.tabp');
-function show(t,keep){{for(var i=0;i<bs.length;i++){{var on=bs[i].getAttribute('data-t')===t;bs[i].className=on?'on':'';}}
- for(var j=0;j<ps.length;j++)ps[j].style.display=ps[j].getAttribute('data-t')===t?'block':'none';
- try{{history.replaceState(null,'','#t'+t)}}catch(e){{}}
- if(!keep){{var y=nav.getBoundingClientRect().top+window.pageYOffset-4;if(window.pageYOffset>y)window.scrollTo(0,y)}}
- window.dispatchEvent(new Event('resize'))}}
-for(var i=0;i<bs.length;i++)bs[i].addEventListener('click',function(){{show(this.getAttribute('data-t'))}});
-var m=/^#t([1-4])$/.exec(location.hash);show(m?m[1]:'1',true);window.addEventListener('hashchange',function(){{var h=/^#t([1-4])$/.exec(location.hash);if(h)show(h[1],true)}})}})();</script></body></html>"""
+function mark(t){{for(var i=0;i<bs.length;i++)bs[i].className=bs[i].getAttribute('data-t')===t?'on':''}}
+function spy(){{var cur='1',h=nav.offsetHeight+24;for(var j=0;j<ps.length;j++){{if(ps[j].getBoundingClientRect().top<=h)cur=ps[j].getAttribute('data-t')}}
+ if(window.innerHeight+window.pageYOffset>=document.body.scrollHeight-4)cur='4';mark(cur)}}
+for(var i=0;i<bs.length;i++)bs[i].addEventListener('click',function(){{var t=this.getAttribute('data-t');
+ for(var j=0;j<ps.length;j++)if(ps[j].getAttribute('data-t')===t){{var y=ps[j].getBoundingClientRect().top+window.pageYOffset-nav.offsetHeight-6;window.scrollTo({{top:Math.max(y,0),behavior:'smooth'}})}}}});
+window.addEventListener('scroll',spy,{{passive:true}});window.addEventListener('resize',spy);spy()}})();</script></body></html>"""
     return html_
 
 
