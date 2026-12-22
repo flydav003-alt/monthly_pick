@@ -215,7 +215,7 @@ def write_alert(out: Path, R, tips, top3=None, monthly=False, events=None, mon=N
 
 
 # ───────────────────────── 3. 績效權益曲線 ─────────────────────────
-def _daily_equity(periods, adj, hold):
+def _daily_equity(periods, adj, hold, weights=None):
     """把每期持股串成逐日報酬；回傳 (原版, 加燈號) 兩條淨值（已扣估算成本，起點 100）。"""
     idx = adj.index
     pr = pd.Series(0.0, index=idx)
@@ -230,7 +230,12 @@ def _daily_equity(periods, adj, hold):
         a, b = idx.get_loc(p["a"]), idx.get_loc(p["b"])
         if b <= a:
             continue
-        path = (adj.iloc[a:b + 1][sids] / adj.iloc[a][sids]).mean(axis=1)
+        rel = adj.iloc[a:b + 1][sids] / adj.iloc[a][sids]
+        if weights is None:
+            path = rel.mean(axis=1)
+        else:  # 依名次配重（rows 已按名次排列）
+            w = np.array(weights[:len(sids)], dtype=float)
+            path = (rel.ffill() * (w / w.sum())).sum(axis=1)
         pr.iloc[a + 1:b + 1] = path.pct_change().fillna(0).values[1:]
         reb.iloc[a] = True
         turn.iloc[a] = len(set(sids) - prev) / max(len(sids), 1)

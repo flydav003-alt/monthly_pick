@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import pandas as pd
+import requests
 
 from fetch_data import finmind, yf_download
 
@@ -161,20 +162,77 @@ def update_prices(cache, u):
     wr(cache, "prices", pd.concat(parts, ignore_index=True).round({"close": 4, "adj_close": 4}))
 
 
+def twse_taiex():
+    """備援：證交所 OpenAPI 加權指數（當月逐日收盤）。欄位名稱容錯，失敗回傳空表。"""
+    url = "https://openapi.twse.com.tw/v1/indicesReport/MI_5MINS_HIST"
+    out = []
+    try:
+        for rec in requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30).json():
+            d = next((v for k, v in rec.items() if "date" in k.lower() or "日期" in k), None)
+            c = next((v for k, v in rec.items() if "clos" in k.lower() or "收盤" in k), None)
+            digits = "".join(ch for ch in str(d) if ch.isdigit())
+            if len(digits) == 7:  # 民國年 1151221
+                digits = str(int(digits[:3]) + 1911) + digits[3:]
+            try:
+                day = pd.to_datetime(digits, format="%Y%m%d").strftime("%Y-%m-%d")
+                val = float(str(c).replace(",", ""))
+            except Exception:  # noqa
+                continue
+            out.append((day, val, val))
+    except Exception as e:  # noqa
+        print("  證交所加權指數備援失敗：", e)
+    if not out:
+        print("  證交所加權指數備援：沒有解析到資料")
+    return pd.DataFrame(out, columns=["date", "close", "adj_close"])
+
+
 def update_benchmark(cache):
-    """加權指數 ^TWII（燈號用）。抓不到就保留舊資料。"""
+    """加權指數 ^TWII（燈號用）。Yahoo 抓 3 次，缺最新幾天用證交所補；舊資料只會增加、不會倒退。"""
     p = cache / "benchmark.csv.gz"
     old = pd.read_csv(p) if p.exists() else pd.DataFrame(columns=["date", "close", "adj_close"])
-    try:
-        df = yf_download("^TWII", KEEP_FROM_PRICE)
-    except Exception as e:  # noqa
-        print("  ^TWII 抓取失敗：", e)
-        df = None
+    df = None
+    for k in range(3):
+        try:
+            df = yf_download("^TWII", KEEP_FROM_PRICE)
+        except Exception as e:  # noqa
+            print("  ^TWII 抓取失敗：", e)
+        if df is not None and len(df) >= 100:
+            break
+        time.sleep(10 * (k + 1))
     if df is None or len(df) < 100:
-        print("  ^TWII 沿用舊資料")
+        print("  ^TWII Yahoo 三次都失敗")
+        df = old.iloc[0:0]
+    else:
+        df = df[["date", "close", "adj_close"]].copy()
+        df["date"] = df["date"].dt.strftime("%Y-%m-%d")
+        print(f"  ^TWII Yahoo 最新日 {df['date'].max()}")
+    tw = twse_taiex()
+    if len(tw):
+        print(f"  ^TWII 證交所最新日 {tw['date'].max()}")
+    # 同一天以 Yahoo 為準，其次證交所，最後才是舊快取
+    frames = [x for x in (old[["date", "close", "adj_close"]], tw, df) if len(x)]
+    if not frames:
         return
-    df["date"] = df["date"].dt.strftime("%Y-%m-%d")
-    wr(cache, "benchmark", df[["date", "close", "adj_close"]].round(4))
+    m = pd.concat(frames, ignore_index=True).drop_duplicates("date", keep="last").sort_values("date")
+    print(f"  ^TWII 寫入最新日 {m['date'].max()}")
+    wr(cache, "benchmark", m.round(4))
+
+
+def data_problem(cache, published=None):
+    """燈號要用的資料是否齊全。回傳問題說明；沒問題回傳 None。published＝首頁上次發布的資料日。"""
+    u = rd(cache, "universe")
+    px = rd(cache, "prices")
+    px = px[px["stock_id"].astype(str).isin(set(u["stock_id"].astype(str)))]
+    last = str(px["date"].max())[:10]
+    cover = px[px["date"].astype(str).str[:10] == last]["stock_id"].nunique() / max(len(u), 1)
+    bench = str(rd(cache, "benchmark")["date"].max())[:10]
+    if published and last < published:
+        return f"股價只到 {last}，比上次發布的 {published} 舊"
+    if cover < 0.9:
+        return f"{last} 只抓到 {cover:.0%} 股票的股價"
+    if bench < last:
+        return f"加權指數只到 {bench}，股價已到 {last}"
+    return None
 
 
 def update_revenue(cache, u, token, interval, today):

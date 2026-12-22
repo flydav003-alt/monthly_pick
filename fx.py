@@ -138,14 +138,17 @@ def forward_update(out: Path, ser: dict, light):
     if not sf.exists():
         sf.write_text(str(last.date()), encoding="utf-8")
     start = pd.Timestamp(sf.read_text(encoding="utf-8").strip())
-    old = pd.read_csv(lf, parse_dates=["date"]) if lf.exists() else pd.DataFrame(columns=["date", "r_strat", "r_orig", "r_tw", "light"])
+    cols = ["date", "r_strat", "r_w442", "r_orig", "r_tw", "light"]
+    old = pd.read_csv(lf, parse_dates=["date"]) if lf.exists() else pd.DataFrame(columns=cols)
+    if "r_w442" not in old.columns:  # 舊格式（名單會被月中重跑改動）：依起算日一次性重建
+        old = pd.DataFrame(columns=cols)
     since = old["date"].max() if len(old) else start
     rets = pd.DataFrame({k: v.pct_change() for k, v in ser.items()})
     new = rets[rets.index > since].dropna()
     if len(new):
-        add = pd.DataFrame(dict(date=new.index, r_strat=new["strat"].values, r_orig=new["orig"].values, r_tw=new["tw"].values,
+        add = pd.DataFrame(dict(date=new.index, r_strat=new["strat"].values, r_w442=new["w442"].values, r_orig=new["orig"].values, r_tw=new["tw"].values,
                                 light=[int(light.get(d, 1) > 0) if hasattr(light, "get") else 1 for d in new.index]))
-        old = pd.concat([old, add], ignore_index=True)
+        old = pd.concat([old, add], ignore_index=True) if len(old) else add
         old.to_csv(lf, index=False, float_format="%.6f")
     return start
 
@@ -179,7 +182,7 @@ def forward_html(out: Path):
            f'<text x="4" y="{h-2}" font-size="10" fill="#a89f88">{start.strftime("%Y/%m/%d")}</text><text x="{w-4}" y="{h-2}" font-size="10" fill="#a89f88" text-anchor="end">{d["date"].iloc[-1].strftime("%Y/%m/%d")}</text></svg>')
     card = lambda lab, v, sub="": f'<div class="card"><div class="cd">{lab}</div><div class="sc {cls(v)}" style="font-size:26px">{v*100:+.1f}%</div><div class="cd">{sub}</div></div>'
     return (head + f'<div class="picks" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">{card("策略（規則 B＋燈號）", s, f"自 {start.date()} 起 {n} 個交易日")}'
-            f'{card("規則 B 原版（不看燈號）", o)}{card("加權指數", t)}'
+            f'{card("40/40/20 配重＋燈號", cum("r_w442") if "r_w442" in d else 0.0, "第1、2名各40%，第3名20%")}{card("規則 B 原版（不看燈號）", o)}{card("加權指數", t)}'
             f'<div class="card"><div class="cd">策略最大回落</div><div class="sc dn" style="font-size:26px">{mdd*100:.1f}%</div><div class="cd">紅燈空手 {red} 天</div></div></div>'
             f'<div class="card" style="margin-top:10px;padding:10px 14px"><div class="cd"><span class="dot" style="background:#1f6fa8"></span>策略淨值（起點 1.00）</div>{svg}</div>'
             f'<div class="sub" style="margin-top:6px">{warn}這是<b>起算日之後</b>的逐日記錄（扣估算成本），與上方「績效走勢」的回測段分開；列在 forward_log.csv，只增不改。</div>' + FWD_END)
