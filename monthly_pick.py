@@ -149,6 +149,100 @@ def flags(r, ind_count):
 
 
 # ───────────────────────── 歷史換股紀錄 ─────────────────────────
+SCORE_START, SCORE_END = "<!--SCORE-->", "<!--/SCORE-->"
+SCORE_COLS = [("score", "綜合分"), ("rev", "營收加速"), ("cfo", "現金流"), ("val", "估值便宜"), ("mom", "價格動能")]
+SCORE_WATCH = {"val": 20, "mom": 30}  # 比進場掉超過這個分數就標示（僅觀察，不換股）
+
+
+def score_row(g, d, sid):
+    r = g[g["stock_id"] == sid]
+    if r.empty:
+        return None
+    r = r.iloc[0]
+    out = dict(date=str(pd.Timestamp(d).date()), stock_id=sid, score=r["score"])
+    out.update({k: r["r_" + f] for k, f in zip(("rev", "cfo", "val", "mom"), ("s_yoy_3m", "g3", "g6", "mom"))})
+    return out
+
+
+def score_track(out: Path, P, L, adj, names, official=None):
+    """記錄本月持股每次執行的四因子分數，回傳與進場日、前次比較的區塊。"""
+    last = pd.Timestamp(P["date"].max())
+    if official:  # (進場日, [(代號, 綜合分)])
+        off = str(pd.Timestamp(official[0]).date())
+        h = pd.DataFrame(official[1], columns=["stock_id", "score"])
+    else:
+        hf = out / "picks_history.csv"
+        if not hf.exists():
+            return ""
+        h = pd.read_csv(hf, dtype={"stock_id": str})
+        h = h[pd.to_datetime(h["date"]) <= last]
+        if h.empty:
+            return ""
+        off = str(h["date"].max())
+        h = h[h["date"] == off].sort_values("rank")
+    lf = out / "score_log.csv"
+    log = pd.read_csv(lf, dtype={"stock_id": str}) if lf.exists() else pd.DataFrame(columns=["date", "stock_id"] + [k for k, _ in SCORE_COLS])
+    new = [score_row(L, last, s) for s in h["stock_id"]]
+    # 進場日分數：紀錄裡沒有時，用進場日的股價回算一次後固定下來
+    miss = [s for s in h["stock_id"] if not ((log["date"] == off) & (log["stock_id"] == s)).any()]
+    if miss and off != str(last.date()):
+        d = pd.Timestamp(off)
+        g = P[(P["date"] == d) & P["composite"].notna()].copy()
+        e = adj.index.searchsorted(d, side="right") - 1
+        if len(g) and e >= 126:
+            g["mom"] = g["stock_id"].map(adj.iloc[e - 21] / adj.iloc[e - 126] - 1)
+            for f in WEIGHTS:
+                g["r_" + f] = g[f].rank(pct=True) * 100
+            g["score"] = sum(w * g["r_" + f].fillna(0) for f, w in WEIGHTS.items()) / sum(WEIGHTS.values())
+            for s in miss:
+                row = score_row(g, d, s)
+                if row:
+                    row["score"] = float(h.loc[h["stock_id"] == s, "score"].iloc[0])  # 綜合分用當天實際記錄
+                    new.append(row)
+    new = [x for x in new if x]
+    if new:
+        log = pd.concat([log, pd.DataFrame(new)], ignore_index=True) if len(log) else pd.DataFrame(new)
+        log = log.drop_duplicates(["date", "stock_id"], keep="last").sort_values(["date", "stock_id"]).round(2)
+        log.to_csv(lf, index=False, encoding="utf-8-sig")
+
+    def diff(a, b, label):
+        v = round(a) - round(b)
+        if pd.isna(v):
+            return ""
+        c = "up" if v > 0 else "dn" if v < 0 else ""
+        return f'<br><small>{label} <span class="{c}">{v:+.0f}</span></small>' if v else f'<br><small>{label} 持平</small>'
+
+    rows, alerts = [], []
+    for s in h["stock_id"]:
+        g = log[(log["stock_id"] == s) & (log["date"] >= off) & (log["date"] <= str(last.date()))].sort_values("date")
+        if g.empty:
+            continue
+        cur, base = g.iloc[-1], g.iloc[0] if g.iloc[0]["date"] == off else None
+        prev = g.iloc[-2] if len(g) > 1 else None
+        tds = []
+        for k, zh in SCORE_COLS:
+            t = f"<b>{cur[k]:.0f}</b>"
+            bad = False
+            if base is not None and len(g) > 1:
+                t += diff(cur[k], base[k], "比進場")
+                if k in SCORE_WATCH:
+                    hit = g[g[k] <= base[k] - SCORE_WATCH[k]]
+                    bad = cur[k] <= base[k] - SCORE_WATCH[k]
+                    if len(hit):
+                        alerts.append(f"{names.get(s, s)}：{zh}分比進場掉超過 {SCORE_WATCH[k]}，首次出現在 {hit['date'].iloc[0]}（目前{'仍是' if bad else '已回升'}）")
+            if prev is not None and prev["date"] != off:
+                t += diff(cur[k], prev[k], "比前次")
+            tds.append(f'<td{" class=c-r" if bad else ""}>{t}</td>')
+        rows.append(f'<tr><td>{html.escape(str(names.get(s, s)))}<br><small>{s}</small></td>{"".join(tds)}</tr>')
+    if not rows:
+        return ""
+    head = "".join(f"<th>{zh}</th>" for _, zh in SCORE_COLS)
+    warn = "".join(f'<div class="warn">⚠ {a}</div>' for a in alerts)
+    return (f'<h3 class="h3">本月持股分數追蹤</h3><div class="sub">進場日 {off}，目前資料日 {last.date()}。分數是股票池內的 0~100 排名。</div>'
+            f'<div class="tw"><table><tr><th>股票</th>{head}</tr>{"".join(rows)}</table></div>{warn}'
+            f'<div class="sub">估值掉 20、動能掉 30 只是回測中的觀察門檻，<b>不代表要換股</b>。進場日的各因子分數若當天沒存檔，是用當天股價回算。</div>')
+
+
 def sim_history(P, adj, last, n_months=120):
     """回測模擬：過去每月 11 日後的訊號日，用同一套規則 B 取前 3 名（未實際購買）。"""
     tot = sum(WEIGHTS.values())
@@ -255,6 +349,9 @@ CSS = """
 .st{font-size:18px;color:#c9a96b;letter-spacing:2px}.px{font-size:15px;margin-top:4px}
 .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:12px 0}
 .m{border-radius:8px;padding:6px 8px;background:#f7f1e3}.tg{background:#e6f2e3}.ty{background:#fbf1d9}.tr{background:#f8e1dd}.tn{background:#f1ede3}
+.fg{margin-top:10px;border:1px solid #e3d6b8;border-left:4px solid #c9a96b;border-radius:10px;padding:6px 8px 8px}.fg.ref{border-style:dashed;border-left:1px dashed #e3d6b8}
+.gh{display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:6px}.gw{background:#c9a96b;color:#fff;border-radius:10px;padding:0 8px;font-size:11.5px}.gw.off{background:#e6e2d8;color:#6b6558}.gs{margin-left:auto;font-weight:800;color:#8a6d1f}
+.gg{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:6px}
 .ml{font-size:11.5px;color:#6b6558}.mv{font-size:16px;font-weight:700}.mn{font-size:11px;color:#7a7467}
 .bar{display:flex;align-items:center;gap:8px;font-size:12.5px;margin:3px 0}.bl{width:98px}.bl small{color:#9a9384;margin-left:3px;font-size:10.5px}
 .bt{flex:1;height:9px;background:#efe7d3;border-radius:5px;overflow:hidden}.bt span{display:block;height:100%}.bv{width:26px;text-align:right;font-weight:700}
@@ -506,19 +603,36 @@ def regime_patch(index_f: Path, block: str):
 def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
     fl = flags(r, ind_count)
     bars = "".join(bar(FACTOR_ZH[f], getattr(r, "r_" + f), w) for f, w in WEIGHTS.items())
+    tot = sum(WEIGHTS.values())
+
+    def group(key, cells):
+        if key:
+            w, v = WEIGHTS[key], getattr(r, "r_" + key)
+            head = f'<b>{FACTOR_ZH[key]}</b><span class="gw">權重 {w}（占 {w / tot:.0%}）</span><span class="gs">{0 if pd.isna(v) else v:.0f} 分</span>'
+        else:
+            head = '<b>參考資料</b><span class="gw off">不計入綜合分</span>'
+        return f'<div class="fg{"" if key else " ref"}"><div class="gh">{head}</div><div class="gg">{"".join(cells)}</div></div>'
+
+    loss = pd.isna(r.pe)
     grid = "".join([
-        cell("近3月營收年增", pct(r.yoy_3m, 0, True), r.s_yoy_3m),
-        cell("近12月營收年增", pct(r.yoy_12m, 0, True), r.s_yoy_12m),
-        cell("年增為正月數", pct(r.pos12, 0), r.s_pos12, "近12個月"),
-        cell("毛利率", pct(r.gm_ttm, 1), r.s_gm_ttm, f"年變動 {r.gm_chg*100:+.1f}pt" if pd.notna(r.gm_chg) else ""),
-        cell("營業利益率", pct(r.om_ttm, 1), r.s_om_ttm),
-        cell("營業現金流/淨利", num(r.cfo_ni, 2) + "x", r.s_cfo_ni),
-        cell("自由現金流率", pct(r.fcf_margin, 1), r.s_fcf_margin),
-        cell("本益比", num(r.pe, 1) + "x" if pd.notna(r.pe) else "虧損", r.s_ey, f"自身3年分位 {r.pe_pct_own*100:.0f}%" if pd.notna(r.pe_pct_own) and pd.notna(r.pe) else ""),
-        cell("近6月漲幅(動能)", pct(r.mom, 0, True), r.r_mom),
-        cell("ROIC(近似)", pct(r.roic, 1), r.s_roic),
-        cell("ROE", pct(r.roe, 1), r.s_roe),
-        cell("營收3年CAGR", pct(r.rev_cagr3, 0, True), r.s_rev_cagr3),
+        group("s_yoy_3m", [cell("近3月營收年增", pct(r.yoy_3m, 0, True), r.s_yoy_3m)]),
+        group("g3", [
+            cell("營業現金流/淨利", num(r.cfo_ni, 2) + "x", r.s_cfo_ni),
+            cell("自由現金流率", pct(r.fcf_margin, 1), r.s_fcf_margin),
+            cell("營業現金流/營收", pct(r.cfo_rev, 1), r.s_cfo_rev)]),
+        group("g6", [
+            cell("本益比", "虧損" if loss else num(r.pe, 1) + "x", r.s_ey),
+            cell("PE自身3年分位", "—" if loss or pd.isna(r.pe_pct_own) else f"{r.pe_pct_own*100:.0f}%", r.s_pe_pct_own, "樣本不足，未計入" if pd.isna(r.pe_pct_own) else "越低越便宜"),
+            cell("PEG", "—" if pd.isna(r.peg) or r.peg >= 1e5 else num(r.peg, 2), r.s_peg)]),
+        group("mom", [cell("近6月漲幅(動能)", pct(r.mom, 0, True), r.r_mom, "不含最近1個月")]),
+        group(None, [
+            cell("近12月營收年增", pct(r.yoy_12m, 0, True), r.s_yoy_12m),
+            cell("年增為正月數", pct(r.pos12, 0), r.s_pos12, "近12個月"),
+            cell("毛利率", pct(r.gm_ttm, 1), r.s_gm_ttm, f"年變動 {r.gm_chg*100:+.1f}pt" if pd.notna(r.gm_chg) else ""),
+            cell("營業利益率", pct(r.om_ttm, 1), r.s_om_ttm),
+            cell("ROIC(近似)", pct(r.roic, 1), r.s_roic),
+            cell("ROE", pct(r.roe, 1), r.s_roe),
+            cell("營收3年CAGR", pct(r.rev_cagr3, 0, True), r.s_rev_cagr3)]),
     ])
     _i, _g = str(getattr(r, "industry", "") or ""), str(getattr(r, "group", "") or "")
     ind = f" · {html.escape(_i)}" + (f" › <b>{html.escape(_g)}</b>" if _g else "") if _i else (f" · <b>{html.escape(_g)}</b>" if _g else "")
@@ -526,7 +640,7 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
 <div class="nm">{html.escape(str(r.name))}{fx.badge(r.stock_id)}</div><div class="cd">{r.stock_id} {fx.klink(r.stock_id, "📈 K線")}{ind}</div>
 <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:8px"><div><div class="sc">{r.score:.0f}</div><div class="cd">綜合分(0-100)</div></div>
 <div style="text-align:right"><div class="st">{stars(r.score)}</div><div class="px">收盤 <b>{r.close:,.1f}</b></div><div class="cd">近20日均成交值 {num(r.val20/1e6,0)} 百萬</div></div></div>
-<div style="margin-top:10px">{bars}</div><div class="grid">{grid}</div>
+<div style="margin-top:10px">{bars}</div>{grid}
 <div class="sp"><div>近12個月營收年增<br>{spark_bars(rev_yoy)}</div><div>近6個月股價<br>{spark_line(price_series)}</div></div>
 {''.join(f'<div class="warn">⚠ {x}</div>' for x in fl)}{fx.flag_note([r.stock_id]) if role == "買進" else ""}</div>"""
 
@@ -536,7 +650,7 @@ OUT_DIR = Path("docs")
 CACHE_DIR = Path("cache")
 
 
-def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html="", reg_pending=0, sim_open=None, light_on=True, fwd_html="", rank_block="", official=None, off_date=None):
+def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html="", reg_pending=0, sim_open=None, light_on=True, fwd_html="", rank_block="", official=None, off_date=None, score_html=""):
     top3, nxt = L.head(3), L.iloc[3:10]
     live_rank = {r.stock_id: int(r.rank) for r in L.itertuples()}
     gone_ = []
@@ -641,6 +755,7 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 <div class="tabp" data-t="1"><h2 id="s-light" style="margin-top:22px">趨勢燈號</h2>{reg_html}
 {red_note}
 <h2 id="s-pick">本月該買什麼</h2>{fix_note}<div class="picks">{cards}</div>
+{SCORE_START}{score_html}{SCORE_END}
 <h2 id="s-order">換股指令</h2>{order}</div>
 <div class="tabp" data-t="2"><a id="s-hold"></a>{auto_html}
 {mon_html}
@@ -659,7 +774,7 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 <li><b>綜合分</b>：四個因子各自在股票池中排 0~100 百分位，營收加速算 2 份，其餘各 1 份，加權平均。分數是相對排名，不是目標價。</li>
 <li><b>顏色</b>：綠 ≥70、黃 40~70、紅 &lt;40（相對同股票池的位置）。台股慣例，紅色柱＝營收年增為正、綠色柱＝為負。</li>
 <li><b>資料時點</b>：{fresh}</li>
-<li><b>為什麼每月只做一次</b>：營收每月 10 日前才公布，財報每季才更新；回測中持有越久報酬越低，且沒有測過每週或每日換股的優勢，頻繁換股只會增加手續費與證交稅。</li>
+<li><b>為什麼每月只做一次</b>：營收每月 10 日前才公布，財報每季才更新；回測比較過半個月、每週、每日換股，沒有穩定優於每月的做法，換得越勤手續費與證交稅越高。</li>
 </ul></div></details>
 
 <details class="sec"><summary>回測摘要與限制（務必閱讀，點開）</summary><div class="box"><ul>
@@ -814,6 +929,13 @@ def main():
             if ex.HEALTH_START in idx_f.read_text(encoding="utf-8"):
                 ex.block_patch(idx_f, ex.HEALTH_START, ex.HEALTH_END, ex.health_html(cache))
             ex.block_patch(idx_f, ex.AUTO_START, ex.AUTO_END, auto_l)
+            if SCORE_START in idx_f.read_text(encoding="utf-8"):
+                try:
+                    P_, L_, last_, _, _, _, adj_ = compute(cache)
+                    L_["date"] = last_
+                    ex.block_patch(idx_f, SCORE_START, SCORE_END, f"{SCORE_START}{score_track(out, P_, L_, adj_, names_l)}{SCORE_END}")
+                except Exception as e_:  # noqa: BLE001
+                    print("::warning::分數追蹤略過：", type(e_).__name__, e_)
             hd = ex.load_holdings(Path(a.holdings))
             ex.holdings_patch(idx_f, ex.holdings_html(hd, raw_l, names_l, out, R["state"]))
             tips = ex.holdings_calc(hd, raw_l, names_l, out, R["state"])[2]
@@ -918,8 +1040,9 @@ def main():
     except Exception as e_:  # noqa: BLE001
         print("排名歷史略過：", type(e_).__name__, e_)
         rank_block = ""
+    score_html = score_track(out, P, L, adj, names, (off_date, off_picks))
     page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"], hold_html, auto_html, X["hero"], X["mon"], R.get("pending", 0),
-                      [t for t in X["trades"] if t["open"]] if X["now"] else None, bool(X["now"].get("light_on", True)) if X["now"] else True, X["fwd"], rank_block, official, off_date)
+                      [t for t in X["trades"] if t["open"]] if X["now"] else None, bool(X["now"].get("light_on", True)) if X["now"] else True, X["fwd"], rank_block, official, off_date, score_html)
     (out / "index.html").write_text(page, encoding="utf-8")
     ymk = pd.Timestamp(last).strftime("%Y-%m")
     if not is_preview:
