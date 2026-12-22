@@ -119,10 +119,18 @@ def cell(label, value, sc=None, note=""):
             f'{f"<div class=mn>{note}</div>" if note else ""}</div>')
 
 
+FACTOR_CSS = {"s_yoy_3m": "rev", "g3": "cfo", "g6": "val", "mom": "mom"}
+
+
+def factor_share(key):
+    return f"{WEIGHTS[key] / sum(WEIGHTS.values()):.0%}"
+
+
 def bar(label, v, w):
     v = 0 if pd.isna(v) else v
     c = {"g": "#4f9a4a", "y": "#d9a21b", "r": "#c0574a"}[tier(v)]
-    return (f'<div class="bar"><span class="bl">{label}<small>權重{w}</small></span>'
+    key = next(k for k, z in FACTOR_ZH.items() if z == label)
+    return (f'<div class="bar"><span class="bl"><i class="sq f-{FACTOR_CSS[key]}"></i>{label}<small>{factor_share(key)}</small></span>'
             f'<span class="bt"><span style="width:{v:.0f}%;background:{c}"></span></span><span class="bv">{v:.0f}</span></div>')
 
 
@@ -349,9 +357,11 @@ CSS = """
 .st{font-size:18px;color:#c9a96b;letter-spacing:2px}.px{font-size:15px;margin-top:4px}
 .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:12px 0}
 .m{border-radius:8px;padding:6px 8px;background:#f7f1e3}.tg{background:#e6f2e3}.ty{background:#fbf1d9}.tr{background:#f8e1dd}.tn{background:#f1ede3}
-.fg{margin-top:10px;border:1px solid #e3d6b8;border-left:4px solid #c9a96b;border-radius:10px;padding:6px 8px 8px}.fg.ref{border-style:dashed;border-left:1px dashed #e3d6b8}
-.gh{display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:6px}.gw{background:#c9a96b;color:#fff;border-radius:10px;padding:0 8px;font-size:11.5px}.gw.off{background:#e6e2d8;color:#6b6558}.gs{margin-left:auto;font-weight:800;color:#8a6d1f}
-.gg{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:6px}
+.ft{display:inline-block;color:#fff;border-radius:8px;padding:0 6px;font-size:10.5px;font-weight:700;margin-bottom:2px}
+.sq{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px}
+.f-rev{background:#a8781a}.f-cfo{background:#2f7ea8}.f-val{background:#7a5ba8}.f-mom{background:#b85c38}
+.m.s-rev{border-left:4px solid #a8781a}.m.s-cfo{border-left:4px solid #2f7ea8}.m.s-val{border-left:4px solid #7a5ba8}.m.s-mom{border-left:4px solid #b85c38}
+details.more{margin-top:6px}details.more summary{cursor:pointer;font-size:12.5px;color:#8a6d1f;font-weight:700;padding:5px 0}details.more.w summary{color:#8a4b14}details.more .grid{margin:4px 0}
 .ml{font-size:11.5px;color:#6b6558}.mv{font-size:16px;font-weight:700}.mn{font-size:11px;color:#7a7467}
 .bar{display:flex;align-items:center;gap:8px;font-size:12.5px;margin:3px 0}.bl{width:98px}.bl small{color:#9a9384;margin-left:3px;font-size:10.5px}
 .bt{flex:1;height:9px;background:#efe7d3;border-radius:5px;overflow:hidden}.bt span{display:block;height:100%}.bv{width:26px;text-align:right;font-weight:700}
@@ -603,46 +613,43 @@ def regime_patch(index_f: Path, block: str):
 def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
     fl = flags(r, ind_count)
     bars = "".join(bar(FACTOR_ZH[f], getattr(r, "r_" + f), w) for f, w in WEIGHTS.items())
-    tot = sum(WEIGHTS.values())
-
-    def group(key, cells):
-        if key:
-            w, v = WEIGHTS[key], getattr(r, "r_" + key)
-            head = f'<b>{FACTOR_ZH[key]}</b><span class="gw">權重 {w}（占 {w / tot:.0%}）</span><span class="gs">{0 if pd.isna(v) else v:.0f} 分</span>'
-        else:
-            head = '<b>參考資料</b><span class="gw off">不計入綜合分</span>'
-        return f'<div class="fg{"" if key else " ref"}"><div class="gh">{head}</div><div class="gg">{"".join(cells)}</div></div>'
-
     loss = pd.isna(r.pe)
+    peg = "—" if pd.isna(r.peg) or r.peg >= 1e5 else num(r.peg, 2)
+    own = "" if loss or pd.isna(r.pe_pct_own) else f"・3年分位 {r.pe_pct_own*100:.0f}%"
+
+    def scored(key, label, value, sc, note=""):
+        tag = f'<span class="ft f-{FACTOR_CSS[key]}">{FACTOR_ZH[key]} {factor_share(key)}</span>'
+        return cell(f"{tag}<br>{label}", value, sc, note).replace('class="m ', f'class="m s-{FACTOR_CSS[key]} ', 1)
+
     grid = "".join([
-        group("s_yoy_3m", [cell("近3月營收年增", pct(r.yoy_3m, 0, True), r.s_yoy_3m)]),
-        group("g3", [
-            cell("營業現金流/淨利", num(r.cfo_ni, 2) + "x", r.s_cfo_ni),
-            cell("自由現金流率", pct(r.fcf_margin, 1), r.s_fcf_margin),
-            cell("營業現金流/營收", pct(r.cfo_rev, 1), r.s_cfo_rev)]),
-        group("g6", [
-            cell("本益比", "虧損" if loss else num(r.pe, 1) + "x", r.s_ey),
-            cell("PE自身3年分位", "—" if loss or pd.isna(r.pe_pct_own) else f"{r.pe_pct_own*100:.0f}%", r.s_pe_pct_own, "樣本不足，未計入" if pd.isna(r.pe_pct_own) else "越低越便宜"),
-            cell("PEG", "—" if pd.isna(r.peg) or r.peg >= 1e5 else num(r.peg, 2), r.s_peg)]),
-        group("mom", [cell("近6月漲幅(動能)", pct(r.mom, 0, True), r.r_mom, "不含最近1個月")]),
-        group(None, [
-            cell("近12月營收年增", pct(r.yoy_12m, 0, True), r.s_yoy_12m),
-            cell("年增為正月數", pct(r.pos12, 0), r.s_pos12, "近12個月"),
-            cell("毛利率", pct(r.gm_ttm, 1), r.s_gm_ttm, f"年變動 {r.gm_chg*100:+.1f}pt" if pd.notna(r.gm_chg) else ""),
-            cell("營業利益率", pct(r.om_ttm, 1), r.s_om_ttm),
-            cell("ROIC(近似)", pct(r.roic, 1), r.s_roic),
-            cell("ROE", pct(r.roe, 1), r.s_roe),
-            cell("營收3年CAGR", pct(r.rev_cagr3, 0, True), r.s_rev_cagr3)]),
+        scored("s_yoy_3m", "近3月營收年增", pct(r.yoy_3m, 0, True), r.s_yoy_3m),
+        scored("g6", "本益比", "虧損" if loss else num(r.pe, 1) + "x", r.s_ey, f"PEG {peg}{own}"),
+        scored("mom", "近6月漲幅", pct(r.mom, 0, True), r.r_mom, "不含最近1個月"),
+        scored("g3", "現金流/淨利", num(r.cfo_ni, 2) + "x", r.s_cfo_ni),
+        scored("g3", "自由現金流率", pct(r.fcf_margin, 1), r.s_fcf_margin),
+        scored("g3", "現金流/營收", pct(r.cfo_rev, 1), r.s_cfo_rev),
     ])
+    ref = "".join([
+        cell("近12月營收年增", pct(r.yoy_12m, 0, True), r.s_yoy_12m),
+        cell("年增為正月數", pct(r.pos12, 0), r.s_pos12, "近12個月"),
+        cell("毛利率", pct(r.gm_ttm, 1), r.s_gm_ttm, f"年變動 {r.gm_chg*100:+.1f}pt" if pd.notna(r.gm_chg) else ""),
+        cell("營業利益率", pct(r.om_ttm, 1), r.s_om_ttm),
+        cell("ROIC(近似)", pct(r.roic, 1), r.s_roic),
+        cell("ROE", pct(r.roe, 1), r.s_roe),
+        cell("營收3年CAGR", pct(r.rev_cagr3, 0, True), r.s_rev_cagr3),
+    ])
+    warns = "".join(f'<div class="warn">⚠ {x}</div>' for x in fl)
+    warns = f'<details class="more w"><summary>⚠ 注意事項 {len(fl)} 項</summary>{warns}</details>' if fl else ""
     _i, _g = str(getattr(r, "industry", "") or ""), str(getattr(r, "group", "") or "")
     ind = f" · {html.escape(_i)}" + (f" › <b>{html.escape(_g)}</b>" if _g else "") if _i else (f" · <b>{html.escape(_g)}</b>" if _g else "")
     return f"""<div class="card top"><div class="rk">第 {int(r.rank)} 名 · {role}</div>
 <div class="nm">{html.escape(str(r.name))}{fx.badge(r.stock_id)}</div><div class="cd">{r.stock_id} {fx.klink(r.stock_id, "📈 K線")}{ind}</div>
 <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:8px"><div><div class="sc">{r.score:.0f}</div><div class="cd">綜合分(0-100)</div></div>
 <div style="text-align:right"><div class="st">{stars(r.score)}</div><div class="px">收盤 <b>{r.close:,.1f}</b></div><div class="cd">近20日均成交值 {num(r.val20/1e6,0)} 百萬</div></div></div>
-<div style="margin-top:10px">{bars}</div>{grid}
+<div style="margin-top:10px">{bars}</div><div class="grid">{grid}</div>
+<details class="more"><summary>參考指標 7 項（不計分）</summary><div class="grid">{ref}</div></details>
 <div class="sp"><div>近12個月營收年增<br>{spark_bars(rev_yoy)}</div><div>近6個月股價<br>{spark_line(price_series)}</div></div>
-{''.join(f'<div class="warn">⚠ {x}</div>' for x in fl)}{fx.flag_note([r.stock_id]) if role == "買進" else ""}</div>"""
+{warns}{fx.flag_note([r.stock_id]) if role == "買進" else ""}</div>"""
 
 
 HOLD_TAG = ' <span style="background:#c9a96b;color:#fff;border-radius:10px;padding:0 7px;font-size:11.5px">本月名單</span>'
