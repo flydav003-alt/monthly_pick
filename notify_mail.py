@@ -51,14 +51,19 @@ def build_alert():
         pl.append(f"進場確認中（第 {d['pending']}/{d.get('confirm', 2)} 天），仍空手")
     hero += "</div>"
     parts.append(hero)
+    if d.get("swaps"):
+        li = "".join(f"<li>{html.escape(x)}</li>" for x in d["swaps"])
+        note = '<div style="color:#8c2a20;margin-top:6px">目前空手（紅燈或進場確認期）：只更新名單，不用下單。</div>' if (d["state"] == 0 or d.get("pending")) else ""
+        parts.append(card("換股訊號（下一個交易日操作）", f'<ul style="margin:4px 0 0 18px;padding:0">{li}</ul>' + note, "#c0392b"))
+        pl += ["換股：" + x for x in d["swaps"]]
     if d["events"]:
         li = "".join(f'<li><b style="color:{"#b03a2e" if e["kind"] == "買進" else "#2e7d32"}">{e["kind"]}</b> {e["sid"]} {html.escape(e["name"])} @ {e["px"]:,.2f}　<span style="color:#7a7467">（{e["why"]}）</span></li>' for e in d["events"])
         parts.append(card("策略模擬進出場（若要跟單，請於下一個交易日開盤下單）", f'<ul style="margin:4px 0 0 18px;padding:0">{li}</ul>', "#8a6d1f"))
         pl += [f"{e['kind']} {e['sid']} {e['name']} @ {e['px']:,.2f}（{e['why']}）" for e in d["events"]]
     if d["top3"]:
         li = "".join(f'<li>{t["sid"]} {html.escape(t["name"])}　<span style="color:#7a7467">分數 {t["score"]:.0f}</span></li>' for t in d["top3"])
-        parts.append(card("本月前 3 名", f'<ol style="margin:4px 0 0 18px;padding:0">{li}</ol>' + ('<div style="color:#8c2a20;margin-top:6px">目前紅燈或進場確認期：名單僅供觀察，不進場。</div>' if (d["state"] == 0 or d.get("pending")) else "")))
-        pl += ["本月前 3 名：" + "、".join(f"{t['sid']} {t['name']}" for t in d["top3"])]
+        parts.append(card("目前名單", f'<ol style="margin:4px 0 0 18px;padding:0">{li}</ol>' + ('<div style="color:#8c2a20;margin-top:6px">目前紅燈或進場確認期：名單僅供觀察，不進場。</div>' if (d["state"] == 0 or d.get("pending")) else "")))
+        pl += ["目前名單：" + "、".join(f"{t['sid']} {t['name']}" for t in d["top3"])]
     if d["tips"]:
         parts.append(card("我的持股提醒", "<ul style='margin:4px 0 0 18px;padding:0'>" + "".join(f"<li>{html.escape(t)}</li>" for t in d["tips"]) + "</ul>", "#d9a21b"))
         pl += d["tips"]

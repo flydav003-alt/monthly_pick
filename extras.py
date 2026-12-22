@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 import fx
+import swap_rule as sw
 
 BUY, SELL = 0.001425, 0.001425 + 0.003  # 手續費 / 手續費+證交稅（未計券商折讓）
 DASH = 'stroke-dasharray="4 3"'
@@ -55,6 +56,9 @@ def _rank_map(out: Path):
 def holdings_calc(h, raw, names, out, state):
     """回傳 (open 清單, closed 清單, 提示文字清單)。"""
     ranks = _rank_map(out)
+    off = sw.official(sw.load_hist(out / "picks_history.csv"))
+    names_in = set(off[2]["stock_id"]) if off else set()
+    sold = off[3] if off else {}
     last_d = raw.index[-1]
     opn, cls_, tips = [], [], []
     for r in h.itertuples():
@@ -73,13 +77,13 @@ def holdings_calc(h, raw, names, out, state):
         rk = ranks.get(sid)
         if state == 0:
             st, tone = "紅燈：依規則應出場", "exit"
-        elif rk is not None and rk <= 3:
-            st, tone = f"仍在前 3 名（第 {rk} 名）→ 續抱", "keep"
-        elif rk is not None:
-            st, tone = f"已掉到第 {rk} 名 → 月報換股時賣出", "exit"
+        elif sid in names_in:
+            st, tone = "在目前名單 → 續抱", "keep"
+        elif sid in sold:
+            st, tone = f"已觸發換股（{sold[sid]}）→ 下一個交易日賣出", "exit"
         else:
-            st, tone = "不在前 10 名 → 月報換股時賣出", "exit"
-        if state == 0 or rk is None or rk > 3:
+            st, tone = "不在目前名單 → 賣出", "exit"
+        if state == 0 or tone == "exit":
             tips.append(f"{sid} {names.get(sid, '')}：{st}（損益 {net*100:+.1f}%）")
         opn.append(dict(sid=sid, name=names.get(sid, ""), bd=r.buy_date, bp=r.buy_price, now=now, gross=now / r.buy_price - 1, net=net,
                         amt=amt, shares=r.shares, days=(last_d - r.buy_date).days if pd.notna(r.buy_date) else np.nan, st=st, tone=tone, rk=rk))
@@ -149,7 +153,7 @@ def prev_state(out: Path, today_date):
     return int(d["state"].iloc[-1]), d["date"].iloc[-1]
 
 
-def write_alert(out: Path, R, tips, top3=None, monthly=False, events=None, mon=None):
+def write_alert(out: Path, R, tips, top3=None, monthly=False, events=None, mon=None, swaps=None):
     """每次執行都產出 alert.md；若燈號改變或出了新月報，alert_changed.txt = 1（workflow 會據此開 Issue 通知）。"""
     ps, pd_ = R.get("prev_state"), R.get("prev_date")
     changed = ps is not None and ps != R["state"]
@@ -166,10 +170,20 @@ def write_alert(out: Path, R, tips, top3=None, monthly=False, events=None, mon=N
             if R.get("pending", 0):
                 lines.append(f"已有任一條站回 120 日線，但需連續 {R.get('confirm', 2)} 個交易日站穩才回場（目前第 {R['pending']} 天），確認前仍空手。")
             else:
-                lines.append("已有任一條站回 120 日線並確認完成：依規則回場，依最新月報名單買進。")
+                lines.append("已有任一條站回 120 日線並確認完成：依規則回場，依目前名單買進。")
         title = f"燈號變化：{LAMP[ps].split('（')[0]} → {LAMP[R['state']].split('（')[0]}（{R['date'].date()}）"
     if R.get("pending", 0) and R["state"] > 0 and not changed:
         lines.append(f"⏳ 進場確認中：已站回 120 日線第 {R['pending']}/{R.get('confirm', 2)} 天，確認前仍空手。")
+    swl = []
+    for s_ in swaps or []:
+        a_ = "、".join(f"{c} {n}（{w}）" for c, n, w in s_["out"])
+        b_ = "、".join(f"{c} {n}" for c, n in s_["in_"])
+        swl.append(f"{s_['date']} 訊號：賣出 {a_} → 買進 {b_}" + ("（事後補記）" if s_["late"] else ""))
+    if swl:
+        lines += ["", "### 換股訊號（下一個交易日操作）"] + [f"- {x}" for x in swl]
+        if R["state"] == 0 or pend_:
+            lines.append("目前空手（紅燈或進場確認期）：只更新名單，不用下單。")
+        title = title or f"換股訊號（{R['date'].date()}）：" + "、".join(f"賣{c}{n}" for s_ in swaps for c, n, _ in s_["out"])
     if tips:
         lines += ["", "### 我的持股提醒"] + [f"- {t}" for t in tips]
     new_ev = False
@@ -196,17 +210,17 @@ def write_alert(out: Path, R, tips, top3=None, monthly=False, events=None, mon=N
     if sdays > 4:
         lines += ["", f"### ⚠ 資料過期：價格資料只到 {R['date'].date()}，已 {sdays} 天未更新，請檢查 Actions。"]
     if monthly and top3 is not None:
-        lines += ["", "### 本月前 3 名"] + [f"- {r.stock_id} {r.name}（{r.score:.0f}）" for r in top3.itertuples()]
-        title = title or f"新月報出爐（{R['date'].date()}）：{LAMP[R['state']].split('（')[0]}"
+        lines += ["", "### 目前名單"] + [f"- {r.stock_id} {r.name}（{r.score:.0f}）" for r in top3.itertuples()]
+        title = title or f"本月月選股出爐（{R['date'].date()}）：{LAMP[R['state']].split('（')[0]}"
     (out / "alert.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (out / "alert_title.txt").write_text(title or "", encoding="utf-8")
-    flag = changed or monthly or new_ev or mon_new
+    flag = changed or monthly or new_ev or mon_new or bool(swl)
     (out / "alert_changed.txt").write_text("1" if flag else "0", encoding="utf-8")
     import json as _j
     nm = lambda s: LAMP[s].split("（")[0]
     (out / "alert.json").write_text(_j.dumps(dict(
         title=title or "", date=str(R["date"].date()), state=R["state"], state_name=lamp_now, pool_gap=R["pool_gap"], tw_gap=R["tw_gap"],
-        changed=bool(changed), pending=int(R.get('pending', 0)) if R['state'] > 0 else 0, confirm=int(R.get('confirm', 2)), prev_name=nm(ps) if ps is not None else "", tips=list(tips or []),
+        changed=bool(changed), pending=int(R.get('pending', 0)) if R['state'] > 0 else 0, confirm=int(R.get('confirm', 2)), prev_name=nm(ps) if ps is not None else "", tips=list(tips or []), swaps=swl,
         events=[dict(kind=k, sid=t["sid"], name=t["name"], px=(t["entry_px"] if k == "買進" else t["exit_px"]), why=(t["reason_in"] if k == "買進" else t["reason_out"])) for k, t in (events or [])],
         top3=[dict(sid=r.stock_id, name=r.name, score=float(r.score)) for r in top3.itertuples()] if (monthly and top3 is not None) else [],
         monitor=dict(level=(mon or {}).get("level", 0), label=(mon or {}).get("label", ""), checks=[dict(n=n, v=v, rule=r, l=l) for n, v, r, l in (mon or {}).get("checks", [])]),
@@ -322,12 +336,16 @@ paintLg();draw();
 """
 
 
-def month_diff_html(periods, names, n=12):
-    """月報之間的差異：近 n 個月每月前三名誰新進、誰續留、誰退出。"""
+def month_diff_html(periods, names, n=15):
+    """名單異動：最近 n 次月選股／換股，誰新進、誰續留、誰退出。"""
     ps = [p for p in periods if p["rows"]]
     if len(ps) < 2:
         return ""
     rows, chg = "", []
+    last12 = ps[-1]["sig"] - pd.DateOffset(months=12)
+    yr = [i for i in range(1, len(ps)) if ps[i]["sig"] > last12]
+    n_swap = sum(1 for i in yr if ps[i]["sig"] in sw.SWAPS)
+    n_new = sum(len({r["sid"] for r in ps[i]["rows"]} - {r["sid"] for r in ps[i - 1]["rows"]}) for i in yr)
     for i in range(len(ps) - 1, max(len(ps) - 1 - n, 0), -1):
         cur = [r["sid"] for r in ps[i]["rows"]]
         prv = [r["sid"] for r in ps[i - 1]["rows"]]
@@ -337,14 +355,15 @@ def month_diff_html(periods, names, n=12):
         out = "".join(f'<span class="chip gone">{nm(s)}<b>退出</b></span>' for s in prv if s not in cur) or '<span class="sub">—</span>'
         k = len([s for s in cur if s not in prv])
         chg.append(k)
-        rows += (f'<tr><td class="l">{ps[i]["sig"].strftime("%Y-%m-%d")}{"<small>（本期）</small>" if ps[i]["open"] else ""}</td>'
+        s_ = sw.SWAPS.get(ps[i]["sig"])
+        kind = ("<b>換股</b><br><small>" + html.escape("、".join(f"{a} {b}" for a, b in s_["why"].items())) + ("（事後補記）" if s_["late"] else "") + "</small>") if s_ else "月選股"
+        rows += (f'<tr><td class="l">{ps[i]["sig"].strftime("%Y-%m-%d")}{"<small>（本期）</small>" if ps[i]["open"] else ""}</td><td class="l">{kind}</td>'
                  f'<td class="l">{chips}</td><td class="l">{out}</td><td>{k}／{len(cur)}</td></tr>')
     css = ('<style>.chip{display:inline-block;border-radius:12px;padding:2px 9px;margin:2px 4px 2px 0;font-size:12.5px;border:1px solid #eadfc6;background:#fffdf8}'
            '.chip b{font-size:10.5px;margin-left:5px;font-weight:600}.chip.new{border-color:#e6b8b0;background:#fbeeeb}.chip.new b{color:#c0392b}'
            '.chip.keep b{color:#8a8473}.chip.gone{background:#f1efe8;color:#8a8473;text-decoration:line-through}.chip.gone b{text-decoration:none}</style>')
-    avg = sum(chg) / len(chg)
-    return (f'<h3 class="h3" style="margin-top:16px">月報之間的差異</h3>{css}<div class="sub" style="margin-bottom:6px">近 {len(chg)} 個月平均每月換掉 <b>{avg:.1f}</b> 檔（共 3 檔）。換得越多，手續費與滑價越吃績效。</div>'
-            f'<div style="overflow-x:auto"><table><tr><th class="l">訊號日</th><th class="l">本期前三名</th><th class="l">退出名單</th><th>新進／持股</th></tr>{rows}</table></div>')
+    return (f'<h3 class="h3" style="margin-top:16px">名單異動紀錄</h3>{css}<div class="sub" style="margin-bottom:6px">近 12 個月：換股觸發 <b>{n_swap}</b> 次，含月選股共換進 <b>{n_new}</b> 檔次。換得越多，手續費與滑價越吃績效。下表為最近 {len(chg)} 次。</div>'
+            f'<div style="overflow-x:auto"><table><tr><th class="l">訊號日</th><th class="l">類型／原因</th><th class="l">當期名單</th><th class="l">退出名單</th><th>新進／持股</th></tr>{rows}</table></div>')
 
 
 def monthly_heat_html(eq, h, uid):
@@ -373,11 +392,11 @@ def monthly_heat_html(eq, h, uid):
     css = ('<style>.hmt{border-collapse:separate;border-spacing:2px;width:100%;font-size:12px;text-align:center}.hmt th{color:#8a8473;font-weight:500;padding:2px 4px}'
            '.hm{color:#2b2a24;cursor:pointer;border-radius:4px;padding:6px 2px;white-space:nowrap}.hm i{display:block;font-size:9.5px;font-style:normal;opacity:.75}'
            '.hm0{background:#f3ecdc;border-radius:4px}.hy{font-weight:700;padding:0 6px}</style>')
-    return (f'<h3 class="h3" style="margin-top:16px">月報酬熱力圖（規則 B＋燈號）</h3>{css}<div style="overflow-x:auto"><table class="hmt"><tr><th></th>{head}</tr>{rows}</table></div>'
+    return (f'<h3 class="h3" style="margin-top:16px">月報酬熱力圖（現行策略＋燈號）</h3>{css}<div style="overflow-x:auto"><table class="hmt"><tr><th></th>{head}</tr>{rows}</table></div>'
             f'<div class="sub">紅＝當月賺、綠＝當月賠，顏色越深幅度越大；「空」代表該月一半以上時間是紅燈空手。<b>點任一格，上面的走勢圖會放大到那個月</b>。</div>')
 
 
-def equity_html(periods, adj, R):
+def equity_html(periods, adj, R, old_periods=None):
     out = _daily_equity([p for p in periods if p["rows"]], adj, R["hold"])
     if out is None:
         return ""
@@ -391,8 +410,14 @@ def equity_html(periods, adj, R):
         d=[x.strftime("%Y-%m-%d") for x in base.index],
         s=[[round(float(v), 2) for v in x.values] for x in (base, filt, tw, pool)],
         h=[int(v > 0) for v in h.shift(1).fillna(1).values],
-        n=["規則 B 原版（不看燈號）", "規則 B ＋ 趨勢燈號", "加權指數（買進持有）", "股池等權（買進持有）"],
+        n=["換股規則（不看燈號）", "換股規則 ＋ 趨勢燈號（現行）", "加權指數（買進持有）", "股池等權（買進持有）"],
         c=["#8a6d1f", "#1f6fa8", "#9a9384", "#6a9a5a"], w=[1.8, 2.4, 1.4, 1.4], dash=[0, 0, 1, 1])
+    old = _daily_equity([p for p in old_periods if p["rows"]], adj, R["hold"]) if old_periods else None
+    if old is not None:
+        o_ = old[1].reindex(base.index).ffill().fillna(100.0)
+        data["s"].append([round(float(v), 2) for v in o_.values])
+        data["n"].append("舊版只月換 ＋ 趨勢燈號（對照）")
+        data["c"].append("#b85c38"); data["w"].append(1.4); data["dash"].append(1)
     uid = "eq" + base.index[-1].strftime("%y%m%d")
     heat = monthly_heat_html(filt, h, uid)
     js = _EQ_JS.replace("__JSON__", json.dumps(data, separators=(",", ":"))).replace("__ID__", uid)
@@ -400,7 +425,7 @@ def equity_html(periods, adj, R):
     leg = "".join(f'<button type="button" data-k="{k}" style="border:1px solid #d9cfb8;background:#fffdf8;border-radius:16px;padding:3px 12px;font-size:12.5px;cursor:pointer;color:#4a463c;margin:0 6px 4px 0"><span class="dot" style="background:{c}"></span>{n}</button>'
                   for k, (n, c) in enumerate(zip(data["n"], data["c"])))
     ctrl = "".join(f'<button type="button" data-d="{d}" {bt}>{t}</button>' for t, d in (("全部", 0), ("近 3 年", 756), ("近 2 年", 504), ("近 1 年", 252), ("近 6 個月", 126), ("近 3 個月", 63)))
-    note = ('<div class="sub">淨值已扣估算手續費與證交稅；粉紅底色 = 燈號紅燈（空手）期間，以收盤判斷、隔日生效。藍線是目前實際採用的策略（規則 B＋燈號）。'
+    note = ('<div class="sub">淨值已扣估算手續費與證交稅；粉紅底色 = 燈號紅燈（空手）期間，以收盤判斷、隔日生效。藍線是目前實際採用的策略（月選股＋分數掉落換股＋燈號）；橘色虛線是舊版只做月選股＋燈號，供對照。'
             '期間多數為回測模擬，且期間短，只能看相對表現，年化數字僅供參考。</div>')
     return (f'<div id="{uid}"><div class="card" style="padding:12px 14px;position:relative"><div class="cd" style="margin-bottom:6px"><b>淨值走勢</b>　<span style="font-size:12.5px;color:#6b5a30">'
             f'<b>在圖上按住拖曳框選一段時間，就會放大只看那一段</b>（手機也可以橫向拖曳）；滑過圖上任一天會顯示當天各線數值。</span></div>'
@@ -421,7 +446,7 @@ HIST_START, HIST_END = "<!--HIST-->", "<!--/HIST-->"
 def auto_sim(sigs, raw, adj, hold, names):
     """從頭重播一次「照策略＋燈號」的模擬交易（每次執行都重算，所以結果固定、不會因重跑而重複）。
     規則：每個訊號日之後的『下一個交易日』起，採用該月前 3 名；燈號 > 0 才持有；
-         月報換股、燈號轉紅出場、燈號回場（站回 120 日線後確認 2 天），都以『該日收盤價』成交（Actions 在收盤後執行，所以等於執行當下的價格）。"""
+         月選股／分數掉落換股、燈號轉紅出場、燈號回場（站回 120 日線後確認 2 天），都以『該日收盤價』成交（Actions 在收盤後執行，所以等於執行當下的價格）。"""
     idx = raw.index
     sigs = sorted(sigs, key=lambda x: x[0])
     if not sigs:
@@ -448,11 +473,11 @@ def auto_sim(sigs, raw, adj, hold, names):
         want = set(picks) if h.iloc[t] else set()
         for sid in list(openp):
             if sid not in want:
-                close(sid, t, "紅燈出場" if not h.iloc[t] else "月報換股")
+                close(sid, t, "紅燈出場" if not h.iloc[t] else (f"換股：{sw.reason(sigs[k][0], sid)}" if sw.reason(sigs[k][0], sid) else "月選股換股"))
         for sid in picks:
             if sid in want and sid not in openp:
                 openp[sid] = dict(sid=sid, name=names.get(sid, ""), sig=sigs[k][0], src=sigs[k][1], k=k, entry_date=idx[t], entry_px=float(raw[sid].iloc[t]),
-                                  i=t, reason_in="月報進場" if new_sig else "確認後回場", open=True)
+                                  i=t, reason_in=(("換股買進" if sigs[k][0] in sw.SWAPS else "月選股進場") if new_sig else "確認後回場"), open=True)
         if not openp and flat_since is None:
             flat_since = idx[t]
         elif openp:
@@ -499,11 +524,11 @@ def auto_now_html(trades, now, R, hold_days=None):
         st = f'目前持有 {len(op)} 檔（依 {now["sig"].date()} 訊號名單）。'
     else:
         why = (("燈號為紅燈（兩條趨勢線都跌破 120 日線），依規則空手。" if R["state"] == 0 else f"燈號已站回 120 日線，但還在進場確認期（第 {R.get('pending', 0)}/{R.get('confirm', 2)} 天），確認完才回場。")
-               if not now["light_on"] else "目前沒有符合進場條件的名單，等待下一次月報。")
+               if not now["light_on"] else "目前沒有符合進場條件的名單，等待下一次月選股或換股。")
         since = f"自 {now['flat_since'].date()} 起空手。" if now.get("flat_since") is not None else ""
         body = f'<div class="box"><b>目前模擬倉位：空手。</b>{why}{since}</div>'
         st = ""
-    nxt = ('<div class="sub" style="margin-top:6px">運作方式：每次 Actions 執行（平日收盤後）都會檢查燈號；月報出爐後的<b>下一個交易日收盤價</b>模擬進場，燈號轉紅時以<b>當日收盤價</b>模擬出場，'
+    nxt = ('<div class="sub" style="margin-top:6px">運作方式：每次 Actions 執行（平日收盤後）都會檢查燈號；月選股或換股訊號出現後，<b>下一個交易日收盤價</b>模擬成交，燈號轉紅時以<b>當日收盤價</b>模擬出場，'
            '燈號轉回黃／綠後，要<b>連續 2 個交易日</b>站穩，第 2 天收盤價才回場（避免來回洗盤）。這是<b>模擬</b>，不會真的下單；成交價為收盤價，實際下單請在隔天開盤，價格會有落差。</div>')
     return f'{AUTO_START}<h2>策略模擬持倉（依燈號自動進出）</h2>{evh}{body}<div class="sub" style="margin-top:6px">{st}</div>{nxt}{AUTO_END}'
 
@@ -531,6 +556,9 @@ def auto_detail_html(sigs, trades, names):
         wend = sg[k + 1][0] if k + 1 < len(sg) else INF   # 本月視窗：(訊號日, 下次訊號日]
         tag = '<span class="tag s-a">實際記錄</span>' if src == "實際記錄" else '<span class="tag s-b">回測模擬・燈號版</span>'
         nm = "、".join(f'{s} {names.get(s, "")}' for s, _ in picks)
+        s_ = sw.SWAPS.get(d)
+        tag = ('<span class="tag s-o">換股</span>' if s_ else '<span class="tag s-o">月選股</span>') + tag
+        why_ = f'<div class="sub" style="margin-bottom:4px">{html.escape(sw.swap_line(d, s_, names).split("：", 1)[1])}{"（事後補記）" if s_["late"] else ""}</div>' if s_ else ""
         tr = sorted([t for t in trades if t["entry_date"] <= wend and t["exit_date"] > d], key=lambda x: (x["entry_date"] > d, x["entry_date"], x["sid"]))
         if tr:
             rows, ex_net = "", []
@@ -547,19 +575,19 @@ def auto_detail_html(sigs, trades, names):
                     res = f'<td class="{_cls(t["net"])}"><b>{_p(t["net"])}</b><br><small>整筆</small></td>'
                     ex_net.append(t["net"])
                 else:
-                    out_, res = '<span style="color:#8a8473">續抱至下個月</span>', '<td>–</td>'
+                    out_, res = '<span style="color:#8a8473">續抱至下一期</span>', '<td>–</td>'
                 rows += f'<tr><td class="l">{t["sid"]} {html.escape(str(t["name"]))}</td><td>{ent}</td><td>{out_}</td>{res}</tr>'
             body = f'<div class="tw"><table><tr><th class="l">股票</th><th>進場</th><th>出場</th><th>損益<br><small>整筆・扣成本</small></th></tr>{rows}</table></div>'
             sumry = f'<span class="pr {_cls(np.mean(ex_net))}">本期結束 {len(ex_net)} 筆平均 {_p(np.mean(ex_net))}</span>' if ex_net else ""
         else:
-            body = '<div class="sub" style="padding:4px 2px">本月空手：燈號紅燈，沒有持股。</div>'
+            body = '<div class="sub" style="padding:4px 2px">本期空手：燈號紅燈，沒有持股。</div>'
             sumry = ""
-        blocks.append(f'<div class="period"><div class="ph"><span><b>{d.strftime("%Y-%m-%d")}</b> 訊號 · {tag}</span><span>{sumry}</span></div><div class="sub" style="margin-bottom:6px">本月名單：{html.escape(nm)}</div>{body}</div>')
+        blocks.append(f'<div class="period"><div class="ph"><span><b>{d.strftime("%Y-%m-%d")}</b> 訊號 · {tag}</span><span>{sumry}</span></div>{why_}<div class="sub" style="margin-bottom:6px">本期名單：{html.escape(nm)}</div>{body}</div>')
     keep = 3
     top = "".join(blocks[:keep])
-    rest = (f'<details class="fold"><summary>展開更早的 {len(blocks)-keep} 個月</summary>' + "".join(blocks[keep:]) + "</details>") if len(blocks) > keep else ""
-    note = ('<div class="sub" style="margin-top:8px">燈號版 = 照規則 B 名單，且只在燈號為黃／綠燈時持有：紅燈那天收盤出場；轉回黃／綠燈後連續 2 個交易日站穩，第 2 天收盤回場。報酬以還原權息價計、已扣估算手續費與證交稅。'
-            '「回測模擬」不是你實際買的；不看燈號、每月都進場的版本在下方摺疊區。</div>')
+    rest = (f'<details class="fold"><summary>展開更早的 {len(blocks)-keep} 期</summary>' + "".join(blocks[keep:]) + "</details>") if len(blocks) > keep else ""
+    note = ('<div class="sub" style="margin-top:8px">燈號版 = 照規則 B 名單（月選股＋分數掉落換股），且只在燈號為黃／綠燈時持有：紅燈那天收盤出場；轉回黃／綠燈後連續 2 個交易日站穩，第 2 天收盤回場。報酬以還原權息價計、已扣估算手續費與證交稅。'
+            '「回測模擬」不是你實際買的；不看燈號、每次都進場的版本在下方摺疊區。</div>')
     return head + top + rest + note
 
 
@@ -605,13 +633,17 @@ def hero_html(R, now, trades, mon):
         big, sub = "今日有動作", f"{acts}。若要跟單，請於<b>下一個交易日開盤</b>下單。"
     elif op:
         big = f"持有 {len(op)} 檔，今日無動作"
-        sub = "、".join(f'{t["sid"]} {t["name"]}（{t["net"]*100:+.1f}%）' for t in op) + f"。下次月報約 {next_month_run(now['last']).strftime('%m/%d')}。"
+        sub = "、".join(f'{t["sid"]} {t["name"]}（{t["net"]*100:+.1f}%）' for t in op) + f"。下次月選股約 {next_month_run(now['last']).strftime('%m/%d')}（中途觸發換股會另外通知）。"
     elif R["state"] == 0:
-        big, sub = "空手觀望", f"燈號紅燈：股池與大盤都在 120 日線下。等任一條站回 120 日線並連續 2 天站穩才進場；下次月報約 {next_month_run(now['last']).strftime('%m/%d')}。"
+        big, sub = "空手觀望", f"燈號紅燈：股池與大盤都在 120 日線下。等任一條站回 120 日線並連續 2 天站穩才進場；下次月選股約 {next_month_run(now['last']).strftime('%m/%d')}。"
     elif R.get("pending", 0) and R["state"] > 0:
-        big, sub = "空手，進場確認中", f"燈號已站回 120 日線，確認第 {R['pending']}/{R.get('confirm', 2)} 天；確認完成當天收盤才模擬進場。下次月報約 {next_month_run(now['last']).strftime('%m/%d')}。"
+        big, sub = "空手，進場確認中", f"燈號已站回 120 日線，確認第 {R['pending']}/{R.get('confirm', 2)} 天；確認完成當天收盤才模擬進場。下次月選股約 {next_month_run(now['last']).strftime('%m/%d')}。"
     else:
-        big, sub = "空手，等待月報名單", f"燈號為{ {2:'綠燈',1:'黃燈'}[R['state']] }，可進場；下次月報約 {next_month_run(now['last']).strftime('%m/%d')} 出爐後依名單模擬進場。"
+        big, sub = "空手，等待名單", f"燈號為{ {2:'綠燈',1:'黃燈'}[R['state']] }，可進場；下次月選股約 {next_month_run(now['last']).strftime('%m/%d')} ；依目前名單模擬進場。"
+    s_ = sw.SWAPS.get(now["last"]) if now else None
+    if s_:
+        out_ = "、".join(s_["out"]); in_ = "、".join(s_["in_"])
+        sub += f"<br>🔁 <b>今天觸發換股</b>：{out_} → {in_}（下一個交易日執行；空手期間只更新名單）。"
     warn = ""
     sd = stale_days(R["date"])
     if sd > 4:
@@ -631,7 +663,7 @@ def hero_html(R, now, trades, mon):
     elif R["state"] == 0:
         todo = "👉 <b>今天要做：不用下單</b>，維持空手。"
     else:
-        todo = "👉 <b>今天要做：不用下單</b>，等待下次月報名單／確認期結束。"
+        todo = "👉 <b>今天要做：不用下單</b>，等待下次月選股／確認期結束。"
     return (f'{HERO_START}<div class="hero {cls}"><div class="hk">今日一句話 · 資料至 {R["date"].date()} 收盤</div>'
             f'<div class="ht">{big}</div><div class="hs">{sub}</div><div class="hs" style="margin-top:8px;font-size:15px">{todo}</div><div class="hr"><span class="hb">{lamp}</span>{warn}</div></div>{HERO_END}')
 
@@ -718,7 +750,7 @@ def monitor_calc(trades, adj, R, since):
         checks.append(("近 6 個月相對股池", f"{gap*100:+.1f} 個百分點", "落後 15 點注意、30 點警示", lvl(gap, -0.15, -0.30)))
     checks.append(("自高點最大回落", f"{mdd*100:.1f}%", "−37% 注意、−47%（回測極值）警示", lvl(mdd, -0.37, -0.47)))
     if wr is not None:
-        checks.append(("近 12 筆勝率", f"{wr:.0%}", "<40% 注意、<30% 警示（回測約 63%）", lvl(wr, 0.40, 0.30)))
+        checks.append(("近 12 筆勝率", f"{wr:.0%}", "<40% 注意、<30% 警示（回測約 59%）", lvl(wr, 0.40, 0.30)))
     if len(m) >= 3:
         checks.append(("連續虧損月數", f"{streak} 個月", "3 個月注意、5 個月警示", lvl(streak, 2, 4, lowbad=False)))
     level = max([c[3] for c in checks], default=0)
@@ -746,7 +778,7 @@ def monitor_html(mon):
     return (f'{MON_START}<h2>實盤追蹤（是否偏離回測）</h2><div class="chg {col}"><b>{mon["label"]}</b>　自 {pd.Timestamp(mon["since"]).date()} 起 {mon["n"]} 個交易日：策略 <b class="{_cls(mon["cum"])}">{mon["cum"]*100:+.1f}%</b>，同期股池 {mon["pcum"]*100:+.1f}%。</div>'
             f'<div class="tw"><table><tr><th class="l">檢查項目</th><th>目前</th><th class="l">門檻</th><th>狀態</th></tr>{rows}</table></div>'
             f'<div class="card" style="margin-top:10px;padding:10px 14px"><div class="cd"><span class="dot" style="background:#1f6fa8"></span>策略模擬淨值　<span class="dot" style="background:#9a9384"></span>股池等權（同期）</div>{svg}</div>'
-            f'<div class="sub" style="margin-top:6px">回測參考：加燈號（進場確認 2 天）年化約 68%（名單為事後挑選，合理預期約 15~30%）、最大回落約 −47%。這是模擬倉位（收盤價成交、已扣估算成本），不是你的真實帳戶；時間越短，數字越不可靠。</div>{MON_END}')
+            f'<div class="sub" style="margin-top:6px">回測參考（2019–2026，換股規則＋燈號）：年化約 124%、最大回落約 −37%（規則與名單皆事後挑選，合理預期約 15~30%；警示門檻沿用較長期回測的 −47%）。這是模擬倉位（收盤價成交、已扣估算成本），不是你的真實帳戶；時間越短，數字越不可靠。</div>{MON_END}')
 
 
 def health_html(cache: Path, today=None):

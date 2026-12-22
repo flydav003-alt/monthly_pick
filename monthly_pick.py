@@ -30,6 +30,7 @@ LIQ_MIN_NTD = 30e6  # 近 20 日平均成交值低於 3,000 萬元就標示
 # ───────────────────────── 計算 ─────────────────────────
 import extras as ex
 import fx
+import swap_rule as sw
 
 
 def compute(cache: Path):
@@ -150,16 +151,16 @@ def flags(r, ind_count):
         f.append(f"近 20 日平均成交值僅 {r.val20/1e6:.0f} 百萬元，流動性偏低")
     g = getattr(r, "group", "") or ""
     if g and ind_count.get(g, 0) >= 2:
-        f.append(f"前 3 名中有 {ind_count[g]} 檔同為「{g}」，分散度不足（族群景氣高度連動）")
+        f.append(f"持股中有 {ind_count[g]} 檔同為「{g}」，分散度不足（族群景氣高度連動）")
     elif ind_count.get(getattr(r, "industry", ""), 0) >= 2 and getattr(r, "industry", "") and not g:
-        f.append(f"前 3 名中有 {ind_count[r.industry]} 檔同為「{r.industry}」，分散度不足")
+        f.append(f"持股中有 {ind_count[r.industry]} 檔同為「{r.industry}」，分散度不足")
     return f
 
 
 # ───────────────────────── 歷史換股紀錄 ─────────────────────────
 SCORE_START, SCORE_END = "<!--SCORE-->", "<!--/SCORE-->"
 SCORE_COLS = [("score", "綜合分"), ("rev", "營收加速"), ("cfo", "現金流"), ("val", "估值便宜"), ("mom", "價格動能")]
-SCORE_WATCH = {"val": 20, "mom": 30}  # 比進場掉超過這個分數就標示（僅觀察，不換股）
+SCORE_WATCH = {"val": sw.VAL_DROP, "mom": sw.MOM_DROP}  # 比進場掉到這個分數就換股
 
 
 def score_row(g, d, sid):
@@ -172,41 +173,15 @@ def score_row(g, d, sid):
     return out
 
 
-def score_track(out: Path, P, L, adj, names, official=None):
-    """記錄本月持股每次執行的四因子分數，回傳與進場日、前次比較的區塊。"""
-    last = pd.Timestamp(P["date"].max())
-    if official:  # (進場日, [(代號, 綜合分)])
-        off = str(pd.Timestamp(official[0]).date())
-        h = pd.DataFrame(official[1], columns=["stock_id", "score"])
-    else:
-        hf = out / "picks_history.csv"
-        if not hf.exists():
-            return ""
-        h = pd.read_csv(hf, dtype={"stock_id": str})
-        h = h[pd.to_datetime(h["date"]) <= last]
-        if h.empty:
-            return ""
-        off = str(h["date"].max())
-        h = h[h["date"] == off].sort_values("rank")
+def score_track(out: Path, L, last, names, off):
+    """off = swap_rule.official(h)。記錄目前持股每次執行的四因子分數，並與各股的進場分數比較（換股依據）。"""
+    if off is None:
+        return ""
+    last = pd.Timestamp(last)
+    _, _, h, sold = off
     lf = out / "score_log.csv"
     log = pd.read_csv(lf, dtype={"stock_id": str}) if lf.exists() else pd.DataFrame(columns=["date", "stock_id"] + [k for k, _ in SCORE_COLS])
     new = [score_row(L, last, s) for s in h["stock_id"]]
-    # 進場日分數：紀錄裡沒有時，用進場日的股價回算一次後固定下來
-    miss = [s for s in h["stock_id"] if not ((log["date"] == off) & (log["stock_id"] == s)).any()]
-    if miss and off != str(last.date()):
-        d = pd.Timestamp(off)
-        g = P[(P["date"] == d) & P["composite"].notna()].copy()
-        e = adj.index.searchsorted(d, side="right") - 1
-        if len(g) and e >= 126:
-            g["mom"] = g["stock_id"].map(adj.iloc[e - 21] / adj.iloc[e - 126] - 1)
-            for f in WEIGHTS:
-                g["r_" + f] = g[f].rank(pct=True) * 100
-            g["score"] = sum(w * g["r_" + f].fillna(0) for f, w in WEIGHTS.items()) / sum(WEIGHTS.values())
-            for s in miss:
-                row = score_row(g, d, s)
-                if row:
-                    row["score"] = float(h.loc[h["stock_id"] == s, "score"].iloc[0])  # 綜合分用當天實際記錄
-                    new.append(row)
     new = [x for x in new if x]
     if new:
         log = pd.concat([log, pd.DataFrame(new)], ignore_index=True) if len(log) else pd.DataFrame(new)
@@ -214,41 +189,45 @@ def score_track(out: Path, P, L, adj, names, official=None):
         log.to_csv(lf, index=False, encoding="utf-8-sig")
 
     def diff(a, b, label):
-        v = round(a) - round(b)
-        if pd.isna(v):
+        if pd.isna(a) or pd.isna(b):
             return ""
+        v = round(a) - round(b)
         c = "up" if v > 0 else "dn" if v < 0 else ""
         return f'<br><small>{label} <span class="{c}">{v:+.0f}</span></small>' if v else f'<br><small>{label} 持平</small>'
 
-    rows, alerts = [], []
-    for s in h["stock_id"]:
-        g = log[(log["stock_id"] == s) & (log["date"] >= off) & (log["date"] <= str(last.date()))].sort_values("date")
+    rows = []
+    for r in h.itertuples():
+        s, since = r.stock_id, str(r.since)
+        g = log[(log["stock_id"] == s) & (log["date"] >= since) & (log["date"] <= str(last.date()))].sort_values("date")
         if g.empty:
             continue
-        cur, base = g.iloc[-1], g.iloc[0] if g.iloc[0]["date"] == off else None
+        cur = g.iloc[-1]
         prev = g.iloc[-2] if len(g) > 1 else None
+        first = g.iloc[0] if g.iloc[0]["date"] == since else None
+        base = {"mom": r.mom0, "val": r.val0}
+        if first is not None:
+            base.update({k: first[k] for k in ("score", "rev", "cfo")})
         tds = []
         for k, zh in SCORE_COLS:
             t = f"<b>{cur[k]:.0f}</b>"
             bad = False
-            if base is not None and len(g) > 1:
+            if k in base and str(last.date()) != since:
                 t += diff(cur[k], base[k], "比進場")
-                if k in SCORE_WATCH:
-                    hit = g[g[k] <= base[k] - SCORE_WATCH[k]]
-                    bad = cur[k] <= base[k] - SCORE_WATCH[k]
-                    if len(hit):
-                        alerts.append(f"{names.get(s, s)}：{zh}分比進場掉超過 {SCORE_WATCH[k]}，首次出現在 {hit['date'].iloc[0]}（目前{'仍是' if bad else '已回升'}）")
-            if prev is not None and prev["date"] != off:
+            if k in SCORE_WATCH and pd.notna(base.get(k)):
+                line = base[k] - SCORE_WATCH[k]
+                bad = cur[k] <= line
+                t += f'<br><small style="color:#8a8473">換股線 ≤{line:.0f}</small>' if line >= 0 else '<br><small style="color:#8a8473">不會觸發</small>'
+            if prev is not None and prev["date"] >= since:
                 t += diff(cur[k], prev[k], "比前次")
             tds.append(f'<td{" class=c-r" if bad else ""}>{t}</td>')
-        rows.append(f'<tr><td>{html.escape(str(names.get(s, s)))}<br><small>{s}</small></td>{"".join(tds)}</tr>')
+        rows.append(f'<tr><td>{html.escape(str(names.get(s, s)))}<br><small>{s} · {since[5:].replace("-", "/")} 進場</small></td>{"".join(tds)}</tr>')
     if not rows:
         return ""
     head = "".join(f"<th>{zh}</th>" for _, zh in SCORE_COLS)
-    warn = "".join(f'<div class="warn">⚠ {a}</div>' for a in alerts)
-    return (f'<h3 class="h3">本月持股分數追蹤</h3><div class="sub">進場日 {off}，目前資料日 {last.date()}。分數是股票池內的 0~100 排名。</div>'
+    warn = "".join(f'<div class="warn">⚠ 本月已換出 {s} {names.get(s, "")}：{w}</div>' for s, w in sold.items())
+    return (f'<h3 class="h3">持股分數追蹤（換股依據）</h3><div class="sub">目前資料日 {last.date()}。分數是股票池內的 0~100 排名，進場分數是各股被選入當天的值。</div>'
             f'<div class="tw"><table><tr><th>股票</th>{head}</tr>{"".join(rows)}</table></div>{warn}'
-            f'<div class="sub">估值掉 20、動能掉 30 只是回測中的觀察門檻，<b>不代表要換股</b>。進場日的各因子分數若當天沒存檔，是用當天股價回算。</div>')
+            f'<div class="sub">{sw.RULE_TEXT} → <b>下一個交易日換股</b>。任一項成立就換，換上當天排名最高且未持有、本期沒被換掉過的股票。</div>')
 
 
 def sim_history(P, adj, last, n_months=120):
@@ -308,6 +287,9 @@ def build_periods(sigs, raw, adj):
 def render_period(p, names):
     tag = '<span class="tag s-a">實際記錄</span>' if p["src"] == "實際記錄" else '<span class="tag s-b">回測模擬・未購買</span>'
     st = '<span class="tag s-o">持有中，以最新收盤計</span>' if p["open"] else ""
+    s_ = sw.SWAPS.get(p["sig"])
+    tag = ('<span class="tag s-o">換股</span>' if s_ else '<span class="tag s-o">月選股</span>') + tag
+    why = f'<div class="sub" style="margin-bottom:6px">{html.escape(sw.swap_line(p["sig"], s_, names).split("：", 1)[1])}{"（事後補記）" if s_["late"] else ""}</div>' if s_ else ""
     trs = "".join(
         f'<tr><td class="l">{r["sid"]} {html.escape(str(names.get(r["sid"], "")))}</td><td>{r["score"]:.0f}</td><td>{num(r["p0"],2)}</td><td>{num(r["p1"],2)}</td>'
         f'<td class="{"up" if r["ret"] > 0 else "dn"}"><b>{pct(r["ret"],1,True)}</b></td></tr>'
@@ -315,7 +297,7 @@ def render_period(p, names):
     )
     cls_ = "up" if pd.notna(p["avg"]) and p["avg"] > 0 else "dn"
     return (f'<div class="period"><div class="ph"><span><b>{p["sig"].strftime("%Y-%m-%d")}</b> 訊號 · 入場 {p["a"].strftime("%m/%d")} → {"最新" if p["open"] else "出場"} {p["b"].strftime("%m/%d")}</span>'
-            f'<span>{tag}{st}<span class="pr {cls_}">3檔平均 {pct(p["avg"],1,True)}</span></span></div>'
+            f'<span>{tag}{st}<span class="pr {cls_}">3檔平均 {pct(p["avg"],1,True)}</span></span></div>{why}'
             f'<div class="tw"><table><tr><th class="l">股票</th><th>分數</th><th>入場價</th><th>{"最新價" if p["open"] else "出場價"}</th><th>報酬</th></tr>{trs}</table></div></div>')
 
 
@@ -335,7 +317,7 @@ def render_history(periods, names, keep=3):
     n_act = sum(1 for p in closed if p["src"] == "實際記錄")
     head = (f'<div class="picks stat3" style="grid-template-columns:repeat(3,1fr);margin-bottom:14px">'
             f'<div class="card"><div class="cd">近 3 期（已結束）</div><div class="sc" style="font-size:26px">{s3[0]}</div><div class="cd">平均每期 · 勝率 {s3[1]} · 累積 {s3[2]}</div></div>'
-            f'<div class="card"><div class="cd">近 {len(closed)} 期（約 {len(closed)/12:.1f} 年）</div><div class="sc" style="font-size:26px">{s24[0]}</div><div class="cd">平均每期 · 勝率 {s24[1]} · 累積 {s24[2]}</div></div>'
+            f'<div class="card"><div class="cd">近 {len(closed)} 期（約 {((closed[0]["b"] - closed[-1]["a"]).days / 365.25) if closed else 0:.1f} 年）</div><div class="sc" style="font-size:26px">{s24[0]}</div><div class="cd">平均每期 · 勝率 {s24[1]} · 累積 {s24[2]}</div></div>'
             f'<div class="card"><div class="cd">資料來源</div><div class="sc" style="font-size:26px">{n_act} / {len(closed)-n_act}</div><div class="cd">實際記錄期數 / 回測模擬期數</div></div></div>')
     top = "".join(render_period(p, names) for p in ps[:keep])
     rest = ps[keep:]
@@ -359,8 +341,9 @@ CSS = """
 .m{border-radius:8px;padding:6px 8px;background:#f7f1e3}.tg{background:#e6f2e3}.ty{background:#fbf1d9}.tr{background:#f8e1dd}.tn{background:#f1ede3}
 .ft{display:inline-block;color:#fff;border-radius:8px;padding:0 6px;font-size:10.5px;font-weight:700;margin-bottom:2px}
 .sq{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px}
-.f-rev{background:#a8781a}.f-cfo{background:#2f7ea8}.f-val{background:#7a5ba8}.f-mom{background:#b85c38}
-.m.s-rev{border-left:4px solid #a8781a}.m.s-cfo{border-left:4px solid #2f7ea8}.m.s-val{border-left:4px solid #7a5ba8}.m.s-mom{border-left:4px solid #b85c38}
+.f-rev{background:#2f7ea8}.f-cfo{background:#a8781a}.f-val{background:#7a5ba8}.f-mom{background:#b85c38}
+.m.s-rev{border-left:4px solid #2f7ea8}.m.s-cfo{border-left:4px solid #a8781a}.m.s-val{border-left:4px solid #7a5ba8}.m.s-mom{border-left:4px solid #b85c38}
+.refh{font-size:12px;color:#8a8473;font-weight:700;margin-top:10px}
 details.more{margin-top:6px}details.more summary{cursor:pointer;font-size:12.5px;color:#8a6d1f;font-weight:700;padding:5px 0}details.more.w summary{color:#8a4b14}details.more .grid{margin:4px 0}
 .ml{font-size:11.5px;color:#6b6558}.mv{font-size:16px;font-weight:700}.mn{font-size:11px;color:#7a7467}
 .bar{display:flex;align-items:center;gap:8px;font-size:12.5px;margin:3px 0}.bl{width:98px}.bl small{color:#9a9384;margin-left:3px;font-size:10.5px}
@@ -398,7 +381,7 @@ details.sec{margin-top:26px;background:#fffdf8;border:1px solid #e8dfcb;border-r
  .pill{margin-bottom:5px}.hdr>div:last-child{max-width:100%}
  table{font-size:12px}th,td{padding:6px 7px}
  .period{padding:9px 10px}.ph{flex-direction:column;gap:3px}.pr{margin-left:0;display:block}
- .bl{width:84px}.sp{flex-direction:column;gap:6px}
+ .bl{width:104px;white-space:nowrap}.sp{flex-direction:column;gap:6px}
  .box{padding:11px 13px;font-size:13px}
  .t10 tr{display:block;background:#fffdf8;border:1px solid #e8dfcb;border-radius:12px;margin:0 0 10px;padding:6px 10px}
  .t10 tr.h{display:none}.t10,.t10 tbody{display:block;border:0;background:none}
@@ -514,7 +497,7 @@ def _two_line(s, m, w=340, h=150, n=200):
 REG_META = {
     2: ("green", "綠燈", "全面站上", "兩條趨勢線都在 120 日線之上。照月報操作：買進 / 續抱。"),
     1: ("yellow", "黃燈", "警戒，仍持有", "只有一條站上 120 日線。回測規則仍持有；若另一條也跌破就轉紅燈、下一個交易日全數出場。"),
-    0: ("red", "紅燈", "空手", "股池與大盤都跌破 120 日線。本月名單僅供觀察、不要買進；已持有者依規則下一個交易日出場；之後任一條站回 120 日線，還要連續 2 個交易日都站穩，第 2 天收盤才回場。"),
+    0: ("red", "紅燈", "空手", "股池與大盤都跌破 120 日線。目前名單僅供觀察、不要買進；已持有者依規則下一個交易日出場；之後任一條站回 120 日線，還要連續 2 個交易日都站穩，第 2 天收盤才回場。"),
 }
 
 
@@ -557,7 +540,7 @@ def regime_html(R):
 </div>
 <details class="fold"><summary>燈號規則、回測成績與最近轉換</summary><div class="box" style="margin-top:6px">
 <ul><li><b>規則</b>：股池等權指數 &gt; 120 日線，<b>或</b>加權指數 &gt; 120 日線，任一成立就持有；<b>兩者都跌破</b>當天收盤就出場；空手後任一條站回（轉黃或綠）要<b>連續 2 個交易日</b>都站穩，第 2 天收盤才回場（減少來回洗盤）。股池＝名單內全部股票的每日報酬等權平均（不是每月選的 3 檔）。</li>
-<li><b>回測（2014-09~2026-12）</b>：規則B 無濾網年化約 64%、最大回落 −67%；加上此燈號（含進場確認 2 天）年化約 68%、最大回落 −47%，每年進出約 4.7 次（不確認為 7 次）。樣本內／外回落分別約 −29%／−47%。</li><li><b>請注意名單偏差</b>：這份名單是事後手選的強勢股，等權指數同期年化約 19%（大盤約 12.5%）。擴大到未手選的全市場驗證，規則B 年化約 26%（加成交值／股本篩選約 35~47%）、燈號效果也較弱，所以<b>合理預期約 15~30%，且仍可能出現 −50% 以上的回落</b>。</li>
+<li><b>燈號本身的回測（2014-09~2026-12，只做月選股時測的）</b>：規則B 無濾網年化約 64%、最大回落 −67%；加上此燈號（含進場確認 2 天）年化約 68%、最大回落 −47%，每年進出約 4.7 次（不確認為 7 次）。樣本內／外回落分別約 −29%／−47%。</li><li><b>請注意名單偏差</b>：這份名單是事後手選的強勢股，等權指數同期年化約 19%（大盤約 12.5%）。擴大到未手選的全市場驗證，規則B 年化約 26%（加成交值／股本篩選約 35~47%）、燈號效果也較弱，所以<b>合理預期約 15~30%，且仍可能出現 −50% 以上的回落</b>。</li>
 <li><b>限制</b>：濾網是看過歷史才選的；股池為事後挑選的強勢股；效果主要來自 2021–22 那一次大回檔。均線濾網比高點晚 1~2 個月才轉燈，<b>不能避開全部下跌</b>（2026-09 起的回檔，約在 10 月底才轉空手）。</li></ul>
 <div style="margin-top:8px"><b>最近 6 次轉換</b></div><ul>{items}</ul></div></details>
 {REG_END}"""
@@ -610,7 +593,7 @@ def regime_patch(index_f: Path, block: str):
     return True
 
 
-def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
+def pick_card(r, rev_yoy, price_series, ind_count, role="買進", label=""):
     fl = flags(r, ind_count)
     bars = "".join(bar(FACTOR_ZH[f], getattr(r, "r_" + f), w) for f, w in WEIGHTS.items())
     loss = pd.isna(r.pe)
@@ -642,23 +625,29 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進"):
     warns = f'<details class="more w"><summary>⚠ 注意事項 {len(fl)} 項</summary>{warns}</details>' if fl else ""
     _i, _g = str(getattr(r, "industry", "") or ""), str(getattr(r, "group", "") or "")
     ind = f" · {html.escape(_i)}" + (f" › <b>{html.escape(_g)}</b>" if _g else "") if _i else (f" · <b>{html.escape(_g)}</b>" if _g else "")
-    return f"""<div class="card top"><div class="rk">第 {int(r.rank)} 名 · {role}</div>
+    return f"""<div class="card top"><div class="rk">{label or f"第 {int(r.rank)} 名 · {role}"}</div>
 <div class="nm">{html.escape(str(r.name))}{fx.badge(r.stock_id)}</div><div class="cd">{r.stock_id} {fx.klink(r.stock_id, "📈 K線")}{ind}</div>
 <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:8px"><div><div class="sc">{r.score:.0f}</div><div class="cd">綜合分(0-100)</div></div>
 <div style="text-align:right"><div class="st">{stars(r.score)}</div><div class="px">收盤 <b>{r.close:,.1f}</b></div><div class="cd">近20日均成交值 {num(r.val20/1e6,0)} 百萬</div></div></div>
 <div style="margin-top:10px">{bars}</div><div class="grid">{grid}</div>
-<details class="more"><summary>參考指標 7 項（不計分）</summary><div class="grid">{ref}</div></details>
+<div class="refh">參考指標</div><div class="grid">{ref}</div>
 <div class="sp"><div>近12個月營收年增<br>{spark_bars(rev_yoy)}</div><div>近6個月股價<br>{spark_line(price_series)}</div></div>
 {warns}{fx.flag_note([r.stock_id]) if role == "買進" else ""}</div>"""
 
 
-HOLD_TAG = ' <span style="background:#c9a96b;color:#fff;border-radius:10px;padding:0 7px;font-size:11.5px">本月名單</span>'
+HOLD_TAG = ' <span style="background:#c9a96b;color:#fff;border-radius:10px;padding:0 7px;font-size:11.5px">目前名單</span>'
+RULE_MARK = "<!--RULE-SWAP-->"
+NAMES = {}  # 代號 -> 名稱
 OUT_DIR = Path("docs")
 CACHE_DIR = Path("cache")
 
 
-def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html="", reg_pending=0, sim_open=None, light_on=True, fwd_html="", rank_block="", official=None, off_date=None, score_html=""):
+def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html="", prev_src="實際記錄", reg_html="", reg_state=None, hold_html="", auto_html="", hero_html="", mon_html="", reg_pending=0, sim_open=None, light_on=True, fwd_html="", rank_block="", official=None, off_date=None, score_html="", off=None):
     top3, nxt = L.head(3), L.iloc[3:10]
+    names_ = dict(zip(L["stock_id"], L["name"]))
+    names_.update(NAMES)
+    swapped_out = off[3] if off else {}
+    swapped_in = set(off[2].loc[off[2]["since"] != str(off[1].date()), "stock_id"]) if off else set()
     live_rank = {r.stock_id: int(r.rank) for r in L.itertuples()}
     gone_ = []
     if official:
@@ -670,11 +659,14 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
     for _c in ("industry", "group"):
         if _c in L.columns:
             ind_count.update(top3[_c][top3[_c] != ""].value_counts().to_dict())
-    cards = "".join(pick_card(r, r.rev_yoy_series, r.px_series, ind_count) for r in top3.itertuples())
+    labels = {x.stock_id: f'持股 {int(x.rank)} · {"換股買進" if x.stock_id in swapped_in else "月選股"} {str(x.since)[5:].replace("-", "/")}' for x in off[2].itertuples()} if off else {}
+    cards = "".join(pick_card(r, r.rev_yoy_series, r.px_series, ind_count, label=labels.get(r.stock_id, "")) for r in top3.itertuples())
     if official:
         now_ = "、".join(f"{r.name} 第 {live_rank[r.stock_id]} 名" for r in top3.itertuples())
         miss_ = f"（{'、'.join(gone_)} 目前不符合計分條件，卡片略過，請自行確認）" if gone_ else ""
-        fix_note = (f'<div class="sub" style="margin:0 0 8px">本月正式名單於 <b>{off_date.date()}</b> 固定，整個月不變；卡片內的分數與股價是上次完整執行時的數值。'
+        chg_ = "".join(f'<div class="chg green">🔁 <b>名單換股</b>　{html.escape(sw.swap_line(d_, i_, names_))}{"（依新規則回溯補記，當天沒有通知）" if i_["late"] else ""}</div>'
+                       for d_, i_ in sorted(sw.SWAPS.items()) if d_ >= off_date)
+        fix_note = (chg_ + f'<div class="sub" style="margin:0 0 8px">本月 <b>{off_date.date()}</b> 月選股；之後每個交易日檢查持股，{sw.RULE_TEXT}就在下一個交易日換股。卡片內的分數與股價是上次完整執行時的數值。'
                     f'目前即時排名：{now_}。{miss_}</div>')
     else:
         fix_note = ""
@@ -698,14 +690,14 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
             if sid not in cur:
                 pr = info(sid)
                 rows += (f'<tr><td class="l sell">賣出</td><td class="l">{sid} {html.escape(str(pr.get("name","")))}{fx.badge(sid)} {fx.klink(sid)}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
-                         f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">不在本月前 3 名，下一個交易日賣出</td></tr>')
+                         f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">{"換股：" + swapped_out[sid] if sid in swapped_out else "月選股未再入選"}，下一個交易日賣出</td></tr>')
         for r in top3.itertuples():
             if r.stock_id in prev_ids:
                 pr = info(r.stock_id)
                 rows += (f'<tr><td class="l hold">續抱</td><td class="l">{r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}</td><td>{pr.get("entry_date","–")}</td><td>{money(pr.get("entry_px"))}</td>'
-                         f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">仍在前 3 名（分數 {r.score:.0f}）</td></tr>')
+                         f'<td>{money(pr.get("now_px"))}<br><small>{pr.get("now_date","")}</small></td><td class="{"up" if (pr.get("ret") or 0) > 0 else "dn"}"><b>{pct(pr.get("ret"),1,True)}</b></td><td class="l">仍在名單（分數 {r.score:.0f}）</td></tr>')
             else:
-                rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">新進前 3 名，分數 {r.score:.0f}</td></tr>'
+                rows += f'<tr><td class="l buy">買進</td><td class="l">{r.stock_id} {html.escape(str(r.name))}{fx.badge(r.stock_id)} {fx.klink(r.stock_id)}</td><td>下一個交易日</td><td>–</td><td>–</td><td>–</td><td class="l">{"換股遞補" if r.stock_id in swapped_in else "月選股新進"}，分數 {r.score:.0f}</td></tr>'
         src_note = ("上期持股為你的<b>實際記錄</b>" if prev_src == "實際記錄" else "上期持股是<b>策略模擬持倉</b>（照燈號進出，空手月份不持股）" if prev_src == "策略模擬" else "你尚無實際記錄，上期持股是<b>回測模擬</b>（假設你上月已依策略買進）")
         note = f"{src_note}；{"上次訊號日 " + str(prev["date"].iloc[0]) if "date" in prev.columns else "持倉依策略模擬"}。報酬 = 入場日收盤 → 最新收盤，未含股利與交易成本"
     else:
@@ -729,7 +721,7 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
     if sim_open is not None and not light_on:
         why = "燈號紅燈（股池與大盤都跌破 120 日線）" if not reg_pending else f"燈號已站回 120 日線，但還在進場確認期（第 {reg_pending}/{REG_CONFIRM} 天）"
         order = (f'<div class="box"><b>本月沒有換股動作：目前空手。</b>{why}，依規則不進場；策略模擬持倉目前沒有任何持股，所以也沒有要賣的。'
-                 f'<br>要等燈號轉回並確認完成，才會依當時最新名單進場。上方「前 3 名」與下方排名只是觀察名單。</div>')
+                 f'<br>要等燈號轉回並確認完成，才會依當時最新名單進場。上方目前名單與下方排名只是觀察名單。</div>')
 
     # 前 10 名表
     def c(v, sc):
@@ -745,30 +737,30 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
                 + L_("本益比", num(r.pe, 1) if pd.notna(r.pe) else "虧損") + L_("6月漲幅", pct(r.mom, 0, True)) + L_("收盤", f"{r.close:,.1f}") + L_("20日均值(百萬)", num(r.val20 / 1e6, 0)) + '</tr>')
     table10 = ('<div class="tw"><table class="t10"><tr class="h"><th class="l">股票</th><th>綜合分</th><th>評等</th><th>營收加速<br><small>權重2</small></th><th>現金流</th><th>估值便宜</th><th>動能</th>'
                '<th>近3月營收年增</th><th>毛利率</th><th>現金流/淨利</th><th>本益比</th><th>6月漲幅</th><th>收盤</th><th>20日均值(百萬)</th></tr>' + trs + '</table></div>'
-               '<div class="sub" style="margin-top:6px">此表每次完整執行時依最新資料重排，名次變動不代表要換股；本月持股以上方「本月名單」為準（回測只驗證過每月嚴格取前 3 名、月中不換）。</div>')
+               f'<div class="sub" style="margin-top:6px">此表每次完整執行時依最新資料重排，名次變動本身不換股；持股以上方「目前名單」為準，只有月選股或持股觸發換股條件（{sw.RULE_TEXT}）才換。</div>')
 
     ym = pd.Timestamp(last).strftime("%Y年%m月")
     red_note = (f'<div class="warn" style="font-size:14px;margin:12px 0 0"><b>{"紅燈" if reg_state == 0 else "進場確認期"}：本月建議空手。</b>下方名單與換股指令是「若要持有」的排名結果，僅供觀察；轉回黃／綠燈、且連續 2 個交易日站穩（確認期結束）再依名單進場。</div>'
                 if (reg_state == 0 or reg_pending) else "")
     html_ = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>每月選股報告 {ym}</title><style>{CSS}{REG_CSS}</style></head><body><div class="wrap">
+<title>每月選股報告 {ym}</title><style>{CSS}{REG_CSS}</style></head><body>{RULE_MARK}<div class="wrap">
 <div class="hdr"><div><h1>每月選股報告 · {ym}</h1>
-<div class="sub">訊號日 {pd.Timestamp(last).date()} 收盤 ｜ 股票池 {universe_n} 檔 ｜ 規則 B：2×營收加速 + 現金流 + 估值便宜 + 動能</div></div>
-<div><span class="pill">月報：每月 11 日後第一個週六</span><span class="pill">燈號：每週六更新</span>{"<span class=pill style=background:#fdf0e4;color:#8a4b14>預覽：訊號日早於11日</span>" if pd.Timestamp(last).day < 11 else ""}<span class="pill">最多持有 3 檔等權</span><span class="pill">不設停損</span></div></div>
+<div class="sub">訊號日 {pd.Timestamp(last).date()} 收盤 ｜ 股票池 {universe_n} 檔 ｜ 規則 B：2×營收加速 + 現金流 + 估值便宜 + 動能 ｜ 動能分掉 {sw.MOM_DROP} 或估值分掉 {sw.VAL_DROP} 即換股</div></div>
+<div><span class="pill">月選股：每月 11 日後第一個交易日</span><span class="pill">換股／燈號：每個交易日檢查</span>{"<span class=pill style=background:#fdf0e4;color:#8a4b14>預覽：訊號日早於11日</span>" if pd.Timestamp(last).day < 11 else ""}<span class="pill">最多持有 3 檔等權</span><span class="pill">不設停損</span></div></div>
 
 {hero_html}
 <div class="nav" id="tabnav"><button type="button" data-t="1">今日操作</button><button type="button" data-t="2">持倉追蹤</button><button type="button" data-t="3">候選排名</button><button type="button" data-t="4">歷史說明</button></div>
 <div class="sub" style="margin:8px 0 0">合理預期年化約 <b>15–30%</b>，仍可能出現 <b>50% 以上</b>的回落；回測的 60% 以上是事後挑選的結果，已高估（細節見「歷史說明」分頁的「回測摘要與限制」）。</div>
 <div class="tabp" data-t="1"><h2 id="s-light" style="margin-top:22px">趨勢燈號</h2>{reg_html}
 {red_note}
-<h2 id="s-pick">本月該買什麼</h2>{fix_note}<div class="picks">{cards}</div>
+<h2 id="s-pick">目前該持有什麼</h2>{fix_note}<div class="picks">{cards}</div>
 {SCORE_START}{score_html}{SCORE_END}
 <h2 id="s-order">換股指令</h2>{order}</div>
 <div class="tabp" data-t="2"><a id="s-hold"></a>{auto_html}
 {mon_html}
 <a id="s-fwd"></a>{fwd_html}
 {hold_html}</div>
-<div class="tabp" data-t="3"><h2 id="s-top10" style="margin-top:22px">即時排名前 10 名 <small style="font-size:13px;color:#8a4b14;font-weight:600">僅供觀察，不換股</small></h2>{table10}
+<div class="tabp" data-t="3"><h2 id="s-top10" style="margin-top:22px">即時排名前 10 名 <small style="font-size:13px;color:#8a4b14;font-weight:600">名次本身不觸發換股</small></h2>{table10}
 
 <a id="s-rank"></a>{rank_block}</div>
 <div class="tabp" data-t="4"><h2 id="s-hist" style="margin-top:22px">歷史換股紀錄</h2>{ex.HIST_START}{hist_html}{ex.HIST_END}
@@ -781,12 +773,13 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
 <li><b>綜合分</b>：四個因子各自在股票池中排 0~100 百分位，營收加速算 2 份，其餘各 1 份，加權平均。分數是相對排名，不是目標價。</li>
 <li><b>顏色</b>：綠 ≥70、黃 40~70、紅 &lt;40（相對同股票池的位置）。台股慣例，紅色柱＝營收年增為正、綠色柱＝為負。</li>
 <li><b>資料時點</b>：{fresh}</li>
-<li><b>為什麼每月只做一次</b>：營收每月 10 日前才公布，財報每季才更新；回測比較過半個月、每週、每日換股，沒有穩定優於每月的做法，換得越勤手續費與證交稅越高。</li>
+<li><b>什麼時候換股</b>：(1) 每月 11 日後第一個交易日做月選股，取前 3 名；(2) 之後每個交易日檢查持股，{sw.RULE_TEXT}（任一項成立），下一個交易日賣掉那一檔，換上當天排名最高、未持有、且本期沒被換掉過的股票。被換掉的股票到下次月選股前不再買回；每次月選股時進場分數重新起算。</li>
+<li><b>進場分數</b>：該股被選入那天的動能分、估值分。掉的是百分位分數，不是股價跌幅。</li>
 </ul></div></details>
 
 <details class="sec"><summary>回測摘要與限制（務必閱讀，點開）</summary><div class="box"><ul>
-<li>2014–2026 回測，每月 11 日後訊號、等權 3 檔、扣手續費與證交稅：年化約 64%、最大回落約 −67%、單月最差約 −28%。全體等權同期約 19%（大盤約 12.5%）。</li>
-<li><b>65% 不能當成預期</b>：此規則是從 2,186 種搭配中事後挑出的最佳組合；以前半段挑選、後半段驗證，只剩約 28%。<b>合理期望約 25%~35%，且仍可能出現 50% 以上的回落</b>。</li>
+<li><b>現行規則（月選股＋分數掉落換股）</b>，2019–2026、等權 3 檔、扣手續費與證交稅、含趨勢燈號：年化約 124%、最大回落約 −37%；同期只做月選股是年化約 110%、最大回落 −46%。不看燈號則是 107%／−62% 對 96%／−69%。每邊再加 0.3% 滑價後，現行規則年化約 108%。並非每年都贏：2024、2025 年落後只做月選股。</li>
+<li><b>這些數字不能當成預期</b>：規則與換股門檻都是看過歷史後挑的（40／20 是從多組門檻中選出），選股規則本身也是從 2,186 種搭配中挑出；<b>合理期望遠低於回測，且仍可能出現 50% 以上的回落</b>。</li>
 <li>停損、停利（−5% 到 −30%、+15% 到 +50%）都讓報酬與 Sharpe 變差，因此規則不設停損，也無法保護你免於大回落；若無法承受，請降低投入資金比例。</li>
 <li>股票池是你挑選的相對強勢股，帶有「事後挑強者」的偏差，會讓回測偏樂觀；另有倖存者偏差（已下市者不在內）。</li>
 <li>只持有 3 檔，單一股票或單一題材（例如記憶體、航運）可以主導績效，請留意上方的集中度與流動性警示。</li></ul></div></details></div>
@@ -805,25 +798,17 @@ def history_block(sigs_auto, raw, adj, R, names, since=None):
     """績效走勢 + 燈號版進出場明細 + 原始每期明細；同時回傳『策略模擬持倉』區塊與今日模擬進出場事件。"""
     periods = build_periods(sigs_auto, raw, adj)
     trades, now = ex.auto_sim(sigs_auto, raw, adj, R["hold"], names)
-    eq_html = ex.equity_html(periods, adj, R)
+    eq_html = ex.equity_html(periods, adj, R, build_periods([x for x in sigs_auto if x[0] not in sw.SWAPS], raw, adj))
     detail = ex.auto_detail_html(sigs_auto, trades, names)
     old = render_history(periods, names)
     hist = ((f'<h3 class="h3">績效走勢</h3>{eq_html}' if eq_html else "")
             + ex.month_diff_html(periods, names)
             + f'<h3 class="h3">燈號進出場明細（照燈號操作的模擬結果）</h3>{detail}'
-            + f'<details class="fold"><summary>參考：不看燈號、每月都進場的每期明細</summary>{old}</details>')
+            + f'<details class="fold"><summary>參考：不看燈號、每次都進場的每期明細（含換股）</summary>{old}</details>')
     mon = ex.monitor_calc(trades, adj, R, since)
     try:
-        # 前瞻紀錄只認每月第一次產生的實際名單（月中重跑不算換股）
-        seen, fsigs = set(), []
-        for x in sorted(sigs_auto, key=lambda x: x[0]):
-            if x[1] == "實際記錄":
-                k = x[0].strftime("%Y-%m")
-                if k in seen:
-                    continue
-                seen.add(k)
-            fsigs.append(x)
-        fper = [p for p in build_periods(fsigs, raw, adj) if p["rows"]]
+        # sigs_auto 裡的實際紀錄只有「月選股」與「換股」兩種（月中重跑不寫入）
+        fper = [p for p in periods if p["rows"]]
         de = ex._daily_equity(fper, adj, R["hold"])
         dw = ex._daily_equity(fper, adj, R["hold"], weights=(0.4, 0.4, 0.2))
         if de is not None:
@@ -840,27 +825,18 @@ def load_sim_sigs(out: Path):
     f = out / "sim_sigs.json"
     if not f.exists():
         return None
-    return [(pd.Timestamp(d), src, [(a, b) for a, b in pk]) for d, src, pk in json.loads(f.read_text(encoding="utf-8"))]
+    res = []
+    for x in json.loads(f.read_text(encoding="utf-8")):
+        d = pd.Timestamp(x[0])
+        if len(x) > 3 and x[3]:
+            sw.SWAPS[d] = x[3]
+        res.append((d, x[1], [(a, b) for a, b in x[2]]))
+    return res
 
 
-def load_act_sigs(hist_f: Path):
-    act = []
-    if hist_f.exists():
-        h = pd.read_csv(hist_f, dtype={"stock_id": str})
-        for d, g in h.groupby("date"):
-            act.append((pd.Timestamp(d), "實際記錄", [(r.stock_id, float(r.score)) for r in g.sort_values("rank").itertuples()]))
-    return act
-
-
-def freeze_history(hist_f: Path):
-    """每月只認第一次產生的名單；月中重跑寫進去的紀錄移除。"""
-    if not hist_f.exists():
-        return
-    h = pd.read_csv(hist_f, dtype={"stock_id": str})
-    first = h.groupby(h["date"].str[:7])["date"].transform("min")
-    if (h["date"] != first).any():
-        print(f"移除月中重跑多寫的名單紀錄 {int((h['date'] != first).sum())} 列")
-        h[h["date"] == first].to_csv(hist_f, index=False, encoding="utf-8-sig")
+def save_sim_sigs(out: Path, sim):
+    data = [[str(d.date()), src, [[a, float(b)] for a, b in pk], sw.SWAPS.get(d)] for d, src, pk in sim]
+    (out / "sim_sigs.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
 def data_gate(cache: Path, out: Path):
@@ -887,6 +863,7 @@ def main():
     ap.add_argument("--no-fetch", action="store_true")
     ap.add_argument("--force", action="store_true", help="本月已出過報告也重做")
     ap.add_argument("--holdings", default="holdings.csv", help="你的實際持股紀錄（可選）")
+    ap.add_argument("--keep-alert", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--weekly", action="store_true", help="每週模式：平常只更新燈號；每月 11 日後第一次執行才出完整月報")
     a = ap.parse_args()
     cache, out = Path(a.cache), Path(a.out)
@@ -910,6 +887,7 @@ def main():
 
         rec_mode = today.day >= 11 and not (out / "history" / f"{ym}.html").exists()  # 本月月報還沒出 → 這次出完整月報
         need = (REG_START, ex.HOLD_START, ex.AUTO_START, ex.HIST_START, ex.HERO_START, ex.MON_START, ex.ARCH_START)
+        need += (RULE_MARK,)  # 舊版頁面沒有這個標記 -> 改出一次完整頁，重算回測段的換股紀錄
         has_marker = idx_f.exists() and all(m in idx_f.read_text(encoding="utf-8") for m in need) and (out / "sim_sigs.json").exists()
         if not a.no_fetch:
             update_data.update_all(cache, a.token, light=not rec_mode)
@@ -918,12 +896,16 @@ def main():
         if not rec_mode and has_marker:
             adj_l, raw_l = light_adj(cache)
             R = regime_calc(adj_l, cache)
-            freeze_history(out / "picks_history.csv")
             regime_log(R, out)
             (out / "regime.html").write_text(regime_page(R), encoding="utf-8")
             regime_patch(idx_f, regime_html(R))
             names_l = pd.read_csv(sg.csvpath(cache, "universe"), dtype={"stock_id": str}).set_index("stock_id")["name"].to_dict()
-            act_l = load_act_sigs(out / "picks_history.csv")
+            h = sw.freeze(sw.load_hist(out / "picks_history.csv"))
+            h, made = sw.catch_up(h, cache, raw_l, adj_l, WEIGHTS, names_l)
+            sw.save_hist(h, out / "picks_history.csv")
+            sw.register(h)
+            off = sw.official(h)
+            act_l = sw.act_sigs(h)
             fa = min([x[0] for x in act_l], default=None)
             sigs_l = sorted([x for x in (load_sim_sigs(out) or []) if fa is None or x[0] < fa] + act_l, key=lambda x: x[0])
             hist_l, auto_l, ev, X = history_block(sigs_l, raw_l, adj_l, R, names_l, since=fa)
@@ -938,16 +920,19 @@ def main():
             ex.block_patch(idx_f, ex.AUTO_START, ex.AUTO_END, auto_l)
             if SCORE_START in idx_f.read_text(encoding="utf-8"):
                 try:
-                    P_, L_, last_, _, _, _, adj_ = compute(cache)
-                    L_["date"] = last_
-                    ex.block_patch(idx_f, SCORE_START, SCORE_END, f"{SCORE_START}{score_track(out, P_, L_, adj_, names_l)}{SCORE_END}")
+                    _, L_, last_, _, _, _, _ = compute(cache)
+                    ex.block_patch(idx_f, SCORE_START, SCORE_END, f"{SCORE_START}{score_track(out, L_, last_, names_l, off)}{SCORE_END}")
                 except Exception as e_:  # noqa: BLE001
                     print("::warning::分數追蹤略過：", type(e_).__name__, e_)
             hd = ex.load_holdings(Path(a.holdings))
             ex.holdings_patch(idx_f, ex.holdings_html(hd, raw_l, names_l, out, R["state"]))
             tips = ex.holdings_calc(hd, raw_l, names_l, out, R["state"])[2]
-            ex.write_alert(out, R, tips, events=ev, mon=X["mon_d"])
+            ex.write_alert(out, R, tips, events=ev, mon=X["mon_d"], swaps=made)
             ex.write_open(out, X)
+            if made:  # 換股了：卡片要換人，重畫整頁
+                print(f"觸發換股 {len(made)} 次，重畫整頁")
+                sys.argv = [sys.argv[0], "--cache", a.cache, "--out", a.out, "--holdings", a.holdings, "--no-fetch", "--force", "--keep-alert"]
+                return main()
             print(f"燈號更新：{R['date'].date()} {REG_META[R['state']][1]} 股池 {R['pool_gap']:+.1%} 大盤 {R['tw_gap']:+.1%}；今日模擬進出場 {len(ev)} 筆")
             return 0
         print("本次出完整月報" if rec_mode else "首頁尚無燈號區塊，改出完整頁（預覽）")
@@ -962,7 +947,6 @@ def main():
             if not data_gate(cache, out):
                 return 0
 
-    freeze_history(out / "picks_history.csv")
     P, L, last, px, raw, rep, adj = compute(cache)
     u = pd.read_csv(sg.csvpath(cache, "universe"), dtype={"stock_id": str}).set_index("stock_id")
     L["industry"] = L["stock_id"].map(u["industry"]).fillna("") if "industry" in u.columns else ""
@@ -982,32 +966,52 @@ def main():
     L["px_series"] = L["stock_id"].map(ps)
 
     names = u["name"].to_dict()
+    NAMES.update(names)
     hist_f = out / "picks_history.csv"
     lp0 = pd.Timestamp(last)
-    act = []
-    if hist_f.exists():
-        h = pd.read_csv(hist_f, dtype={"stock_id": str})
-        for d, g in h.groupby("date"):
-            act.append((pd.Timestamp(d), "實際記錄", [(r.stock_id, r.score) for r in g.sort_values("rank").itertuples()]))
-    # 本月正式名單＝本月第一次產生的結果；11 日以前沿用上一期
-    month_rec = [x for x in act if x[0] <= lp0 and (lp0.day < 11 or x[0].to_period("M") == lp0.to_period("M"))]
-    if month_rec:
-        off_date, _, off_picks = max(month_rec, key=lambda x: x[0])
-        off_picks = [(str(s_), float(c_)) for s_, c_ in off_picks]
+    is_preview = lp0.day < 11  # 預覽版只更新首頁，不寫入歷史，也不佔用當月名額
+    h = sw.freeze(sw.load_hist(hist_f))
+    # 本月月選股＝本月 11 日後第一次產生的結果；11 日以前沿用上一期
+    month_done = bool(((h["kind"] == "月選") & (h["date"].str[:7] == lp0.strftime("%Y-%m")) & (h["date"] <= str(lp0.date()))).any())
+    new_month = not is_preview and not month_done
+    h, made = sw.catch_up(h, cache, raw, adj, WEIGHTS, names, stop=lp0 if new_month else None)  # 月中換股（含漏跑的日子）
+    if new_month:
+        F = sw.daily_factors(cache, raw, adj, [lp0], WEIGHTS)
+        rows = []
+        for r in L.head(3).itertuples():
+            info = F[lp0][1].get(r.stock_id) if lp0 in F else None
+            rows.append(dict(date=str(lp0.date()), rank=int(r.rank), stock_id=r.stock_id, name=names.get(r.stock_id, ""), close=r.close, score=r.score, kind="月選",
+                             since=str(lp0.date()), mom0=round(info["mom"], 2) if info else np.nan, val0=round(info["val"], 2) if info else np.nan, sold="", why="", late=0))
+        h = pd.concat([h, pd.DataFrame(rows)], ignore_index=True) if len(h) else pd.DataFrame(rows, columns=sw.HIST_COLS)
+    if len(h):
+        sw.save_hist(h, hist_f)
+    sw.register(h)
+    off = sw.official(h)
+    act = sw.act_sigs(h)
+    if off:
+        off_date = off[0]
+        off_picks = [(r.stock_id, float(r.score)) for r in off[2].itertuples()]
+        month_date = off[1]
     else:
-        off_date, off_picks = lp0, [(r.stock_id, float(r.score)) for r in L.head(3).itertuples()]
+        off_date = month_date = lp0
+        off_picks = [(r.stock_id, float(r.score)) for r in L.head(3).itertuples()]
     official = [s_ for s_, _ in off_picks]
-    for s_ in official:  # 正式名單的圖表資料（即使已掉出即時前 10 名）
+    for s_ in official:  # 目前名單的圖表資料（即使已掉出即時前 10 名）
         if s_ not in ys and s_ in set(L["stock_id"]):
             g = rv[rv["stock_id"] == s_].sort_values(["revenue_year", "revenue_month"]).set_index(["revenue_year", "revenue_month"])["revenue"]
             ys[s_] = (g / g.shift(12) - 1).tail(12).tolist()
             ps[s_] = raw[s_].dropna().tail(126).tolist() if s_ in raw.columns else []
     L["rev_yoy_series"] = L["stock_id"].map(ys)
     L["px_series"] = L["stock_id"].map(ps)
-    act = [x for x in act if x[0] < off_date]  # 本期訊號不算「上期」
+
     first_act = min([x[0] for x in act], default=None)
     sim = [x for x in sim_history(P, adj, last) if first_act is None or x[0] < first_act]
-    sim = [x for x in sim if x[0].to_period("M") < off_date.to_period("M")]
+    sim = [x for x in sim if first_act is not None or x[0].to_period("M") < off_date.to_period("M")]
+    if sim:  # 回測段的月中換股：逐日重算因子分
+        end = first_act if first_act is not None else raw.index[-1] + pd.Timedelta(days=1)
+        days = raw.index[(raw.index >= sim[0][0]) & (raw.index < end)]
+        sim = sw.sim_swaps(sim, sw.daily_factors(cache, raw, adj, days, WEIGHTS), raw.index, end)
+    act = [x for x in act if x[0] < off_date]  # 目前這一期不算「上期」
     sigs = sorted(sim + act, key=lambda x: x[0])
 
     prev, perf_prev, prev_src = None, {}, "回測模擬"
@@ -1022,10 +1026,9 @@ def main():
                                       now_px=raw[sid].iloc[-1], now_date=raw.index[-1].strftime("%m/%d"))
     R = regime_calc(adj, cache)
     regime_log(R, out)
-    is_preview = pd.Timestamp(last).day < 11  # 預覽版只更新首頁，不寫入歷史，也不佔用當月名額
-    cur_sig = [] if (is_preview and not month_rec) else [(off_date, "實際記錄", off_picks)]
+    cur_sig = [] if off is None else [(off_date, "實際記錄", off_picks)]
     sigs_auto = sorted([x for x in sigs if x[0] < off_date] + cur_sig, key=lambda x: x[0])
-    (out / "sim_sigs.json").write_text(json.dumps([[str(d.date()), src, [[a_, float(b_)] for a_, b_ in pk]] for d, src, pk in sim], ensure_ascii=False), encoding="utf-8")
+    save_sim_sigs(out, sim)
     hist_html, auto_html, ev, X = history_block(sigs_auto, raw, adj, R, names, since=first_act if first_act is not None else (off_date if cur_sig else None))
     hd = ex.load_holdings(Path(a.holdings))
 
@@ -1047,25 +1050,19 @@ def main():
     except Exception as e_:  # noqa: BLE001
         print("排名歷史略過：", type(e_).__name__, e_)
         rank_block = ""
-    score_html = score_track(out, P, L, adj, names, (off_date, off_picks))
+    score_html = score_track(out, L, last, names, off)
     page = build_html(L, last, prev, perf_prev, rep, len(L), fresh, hist_html, prev_src, regime_html(R), R["state"], hold_html, auto_html, X["hero"], X["mon"], R.get("pending", 0),
-                      [t for t in X["trades"] if t["open"]] if X["now"] else None, bool(X["now"].get("light_on", True)) if X["now"] else True, X["fwd"], rank_block, official, off_date, score_html)
+                      [t for t in X["trades"] if t["open"]] if X["now"] else None, bool(X["now"].get("light_on", True)) if X["now"] else True, X["fwd"], rank_block, official, month_date, score_html, off)
     (out / "index.html").write_text(page, encoding="utf-8")
     ymk = pd.Timestamp(last).strftime("%Y-%m")
     if not is_preview:
         (out / "history" / f"{ymk}.html").write_text(page, encoding="utf-8")
 
     ex.block_patch(out / "index.html", ex.ARCH_START, ex.ARCH_END, ex.archive_html(out))
-    new = L.head(3)[["stock_id", "name", "close", "score"]].copy()
-    new.insert(0, "rank", [1, 2, 3])
-    new.insert(0, "date", str(pd.Timestamp(last).date()))
-    old = pd.read_csv(hist_f, dtype={"stock_id": str}) if hist_f.exists() else pd.DataFrame()
-    old = old[old["date"] != str(pd.Timestamp(last).date())] if len(old) else old
-    if not is_preview and not month_rec:
-        pd.concat([old, new], ignore_index=True).to_csv(hist_f, index=False, encoding="utf-8-sig")
     L.drop(columns=["rev_yoy_series", "px_series"]).head(30)[["rank", "stock_id", "name", "score", "close", "yoy_3m", "gm_ttm", "cfo_ni", "pe", "mom", "val20"]].to_csv(out / "latest_top30.csv", index=False, encoding="utf-8-sig")
     tips = ex.holdings_calc(hd, raw, names, out, R["state"])[2]
-    ex.write_alert(out, R, tips, L.set_index("stock_id").loc[[s_ for s_ in official if s_ in set(L["stock_id"])]].reset_index(), monthly=not is_preview, events=ev, mon=X["mon_d"])
+    if not a.keep_alert:  # 換股重畫時保留剛寫好的通知
+        ex.write_alert(out, R, tips, L.set_index("stock_id").loc[[s_ for s_ in official if s_ in set(L["stock_id"])]].reset_index(), monthly=new_month, events=ev, mon=X["mon_d"], swaps=made)
     ex.write_open(out, X)
     print(f"完成：{out/'index.html'}")
     print(L.head(10)[["rank", "stock_id", "name", "score", "close"]].round(1).to_string(index=False))

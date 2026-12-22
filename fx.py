@@ -242,6 +242,6 @@ def rank_html(hist, L, names, last):
                 tds += f'<td style="{cp};background:{bg}">{v}</td>'
         trs += f'<tr><td class="l" style="position:sticky;left:0;background:#fffdf8;white-space:nowrap;padding:5px 8px;z-index:1"><b>{r.stock_id}</b> {html.escape(str(names.get(r.stock_id, "")))}{badge(r.stock_id)} {klink(r.stock_id)}</td>{tds}</tr>'
     return (f'<h2>個股排名歷史（現在前 10 名，過去 24 個月）</h2><div class="tw"><table><tr><th class="l" style="position:sticky;left:0;background:#f4ecda;z-index:2">股票</th>{th}</tr>{trs}</table></div>'
-            '<div class="sub" style="margin-top:6px">數字是該月訊號日的名次（上排為月份、下排小字為年份，手機可左右滑動）；紅底＝當月前 3 名（會被選入）、「–」＝當月不在前 15 名。'
+            '<div class="sub" style="margin-top:6px">數字是該月訊號日的名次（上排為月份、下排小字為年份，手機可左右滑動）；紅底＝當月月選股前 3 名、「–」＝當月不在前 15 名。'
             '一直待在前段的股票，代表營收與動能是持續而不是一次性的；剛從「–」衝進前 3 的，通常是單月營收暴增，較容易反轉。'
             '過去月份是用現在的名單與資料重算，僅供參考。</div>')
