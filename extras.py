@@ -323,7 +323,7 @@ svg.addEventListener('pointermove',function(ev){var i=idxAt(ev),cur=svg.querySel
  if(drag){drag.b=i;var x0=X(Math.min(drag.a,drag.b)),x1=X(Math.max(drag.a,drag.b));sel.style.display='';sel.setAttribute('x',x0);sel.setAttribute('width',Math.max(x1-x0,1));return}
  cur.style.display='';cur.setAttribute('x1',X(i));cur.setAttribute('x2',X(i));
  var t='<b>'+D.d[i]+'</b>'+(D.h[i]==0?' <span style="color:#c0392b">紅燈空手</span>':'');for(var k=0;k<K;k++){if(!vis[k])continue;t+='<br><span style="color:'+D.c[k]+'">●</span> '+D.n[k]+' '+(S[k][i]/S[k][i0]*100).toFixed(1)}
- tip.innerHTML=t;tip.style.display='block';var r=svg.getBoundingClientRect(),px=(X(i)/W)*r.width;tip.style.left=(px>r.width*0.6?px-tip.offsetWidth-10:px+10)+'px'});
+ tip.innerHTML=t;tip.style.display='block';var r=svg.getBoundingClientRect(),zm=parseFloat((document.querySelector('.wrap')||{style:{}}).style.zoom)||1,px=(X(i)/W)*r.width/zm;tip.style.left=(px>r.width/zm*0.6?px-tip.offsetWidth-10:px+10)+'px'});
 svg.addEventListener('pointerleave',function(){tip.style.display='none';var c=svg.querySelector('#eqcur');if(c)c.style.display='none'});
 svg.addEventListener('pointerup',function(){if(!drag)return;var a=Math.min(drag.a,drag.b),b=Math.max(drag.a,drag.b);drag=null;if(b-a>=5){i0=a;i1=b}draw()});
 root.zoomTo=function(ym){var a=-1,b=-1;for(var q=0;q<N;q++){if(D.d[q].slice(0,7)===ym){if(a<0)a=q;b=q}}if(a<0)return;i0=Math.max(a-3,0);i1=Math.min(b+3,N-1);draw();root.scrollIntoView({behavior:'smooth',block:'start'})};

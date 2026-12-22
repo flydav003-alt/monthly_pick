@@ -636,7 +636,48 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進", label=""):
 
 
 HOLD_TAG = ' <span style="background:#c9a96b;color:#fff;border-radius:10px;padding:0 7px;font-size:11.5px">目前名單</span>'
-RULE_MARK = "<!--RULE-SWAP-->"
+RULE_MARK = "<!--RULE-SWAP-UI4-->"  # 版面改版時換標記，下次執行會自動重畫整頁
+
+# 版面色彩與大小選擇（想改回素色，拿掉 build_html 裡的 {UI_CSS} 即可）
+UI_CSS = """
+body{background:#FCF8F0 radial-gradient(900px 420px at 8% -60px,rgba(255,178,82,.28),transparent 70%),radial-gradient(800px 400px at 96% 40px,rgba(238,110,96,.18),transparent 70%),radial-gradient(700px 500px at 60% 900px,rgba(90,160,200,.10),transparent 70%);background-repeat:no-repeat}
+.hdr{position:relative;background:linear-gradient(115deg,#c9741a 0%,#d9573f 55%,#8e4a8c 100%);color:#fff;border-radius:20px;padding:20px 24px 16px;box-shadow:0 10px 26px rgba(190,95,40,.28);display:block}
+.hdr h1{font-size:30px;letter-spacing:1px;padding-right:150px}.hdr .sub{color:rgba(255,255,255,.92);margin:4px 0 10px}
+.hdr .pill{background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.4);color:#fff}
+.zsw{position:absolute;top:16px;right:18px;display:flex;gap:2px;background:rgba(255,255,255,.22);border-radius:20px;padding:3px}
+.zsw button{border:0;background:transparent;color:#fff;font:700 13px/1 inherit;font-family:inherit;border-radius:16px;padding:7px 12px;cursor:pointer}
+.zsw button.on{background:#fff;color:#b4531f;box-shadow:0 1px 4px rgba(0,0,0,.18)}
+.hero{border-width:0 0 0 10px;box-shadow:0 6px 20px rgba(120,90,40,.14)}
+.hero.green{background:linear-gradient(105deg,#dff3da,#fffdf8 62%)}.hero.yellow{background:linear-gradient(105deg,#ffedb8,#fffdf8 62%)}.hero.red{background:linear-gradient(105deg,#ffdcd4,#fffdf8 62%)}
+.hero.green .ht{color:#226b27}.hero.yellow .ht{color:#9a6500}.hero.red .ht{color:#b3311f}.ht{font-size:31px}
+.reg.green{background:linear-gradient(105deg,#e8f6e4,#fffdf8 55%)}.reg.yellow{background:linear-gradient(105deg,#fff2c9,#fffdf8 55%)}.reg.red{background:linear-gradient(105deg,#ffe4de,#fffdf8 55%)}
+h2{border-left:0;padding-left:0;font-size:21px;display:flex;align-items:center;gap:10px}
+h2::before{content:"";width:8px;height:24px;border-radius:5px;background:linear-gradient(180deg,#f0a020,#d9483a);flex:none}
+.h3{color:#a5521c;font-size:16px}
+.nav{gap:8px}.nav button{background:#fff;border-color:#f0d9b4;font-weight:700;transition:transform .15s,box-shadow .15s}
+.nav button:hover{transform:translateY(-1px);box-shadow:0 3px 10px rgba(200,120,40,.22)}
+.nav button.on{background:linear-gradient(100deg,#e68a17,#d9483a);border-color:transparent;box-shadow:0 4px 12px rgba(217,72,58,.35)}
+.card{box-shadow:0 4px 16px rgba(120,90,40,.10);border-color:#f0e2c6}
+.card.top{border-top:0;position:relative;overflow:hidden;padding-top:22px;transition:transform .18s,box-shadow .18s}
+.card.top::before{content:"";position:absolute;left:0;right:0;top:0;height:8px;background:linear-gradient(90deg,#f5b31f,#ee7d1c)}
+.picks>.card.top:nth-child(2)::before{background:linear-gradient(90deg,#2f9fd0,#3a6fc4)}
+.picks>.card.top:nth-child(3)::before{background:linear-gradient(90deg,#ee6a5a,#a8489a)}
+@media(hover:hover){.card.top:hover{transform:translateY(-4px);box-shadow:0 14px 30px rgba(120,90,40,.18)}}
+.card.top .nm{font-size:26px}.sc{color:#c56a0c}.card.top .sc{font-size:44px}.st{color:#f5a800;text-shadow:0 1px 6px rgba(245,168,0,.35)}
+.bt{height:10px}.bt span{border-radius:6px}
+th{background:linear-gradient(180deg,#fdf0d2,#f8e6bd)}tbody tr:hover td{background-color:#fff6e3}
+.pill{font-weight:600}details.sec{box-shadow:0 3px 12px rgba(120,90,40,.08)}
+@media(max-width:700px){.hdr{padding:56px 16px 14px}.hdr h1{font-size:21px;letter-spacing:0;padding-right:0}.zsw{top:12px;right:12px}.ht{font-size:25px}.card.top .sc{font-size:38px}}
+@media(prefers-reduced-motion:reduce){.card.top,.nav button{transition:none}}
+@media print{.zsw{display:none}.wrap{zoom:1!important}}
+"""
+
+ZOOM_UI = ('<div class="zsw" role="group" aria-label="版面大小"><button type="button" data-z="0.85">小</button>'
+           '<button type="button" data-z="1">中</button><button type="button" data-z="1.18">大</button></div>')
+ZOOM_JS = """<script>(function(){var w=document.querySelector('.wrap'),bs=document.querySelectorAll('.zsw button'),K='pick_zoom';
+function set(z){w.style.zoom=z;for(var i=0;i<bs.length;i++)bs[i].className=bs[i].getAttribute('data-z')===z?'on':''}
+var z='1';try{z=localStorage.getItem(K)||'1'}catch(e){}set(z);
+for(var i=0;i<bs.length;i++)bs[i].addEventListener('click',function(){var v=this.getAttribute('data-z');set(v);try{localStorage.setItem(K,v)}catch(e){}window.dispatchEvent(new Event('resize'))})})();</script>"""
 NAMES = {}  # 代號 -> 名稱
 OUT_DIR = Path("docs")
 CACHE_DIR = Path("cache")
@@ -743,10 +784,10 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
     red_note = (f'<div class="warn" style="font-size:14px;margin:12px 0 0"><b>{"紅燈" if reg_state == 0 else "進場確認期"}：本月建議空手。</b>下方名單與換股指令是「若要持有」的排名結果，僅供觀察；轉回黃／綠燈、且連續 2 個交易日站穩（確認期結束）再依名單進場。</div>'
                 if (reg_state == 0 or reg_pending) else "")
     html_ = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>每月選股報告 {ym}</title><style>{CSS}{REG_CSS}</style></head><body>{RULE_MARK}<div class="wrap">
-<div class="hdr"><div><h1>每月選股報告 · {ym}</h1>
+<title>每月選股報告 {ym}</title><style>{CSS}{REG_CSS}{UI_CSS}</style></head><body>{RULE_MARK}<div class="wrap">
+<div class="hdr">{ZOOM_UI}<div><h1>每月選股報告 · {ym}</h1>
 <div class="sub">訊號日 {pd.Timestamp(last).date()} 收盤 ｜ 股票池 {universe_n} 檔 ｜ 規則 B：2×營收加速 + 現金流 + 估值便宜 + 動能 ｜ 動能分掉 {sw.MOM_DROP} 或估值分掉 {sw.VAL_DROP} 即換股</div></div>
-<div><span class="pill">月選股：每月 11 日後第一個交易日</span><span class="pill">換股／燈號：每個交易日檢查</span>{"<span class=pill style=background:#fdf0e4;color:#8a4b14>預覽：訊號日早於11日</span>" if pd.Timestamp(last).day < 11 else ""}<span class="pill">最多持有 3 檔等權</span><span class="pill">不設停損</span></div></div>
+<div><span class="pill">月選股：每月 11 日後第一個交易日</span><span class="pill">換股／燈號：每個交易日檢查</span>{"<span class=pill style=background:#fdf0e4;color:#8a4b14>預覽：訊號日早於11日</span>" if pd.Timestamp(last).day < 11 else ""}<span class="pill">最多持有 3 檔等權</span><span class="pill">不設停損</span></div></div>{ZOOM_JS}
 
 {hero_html}
 <div class="nav" id="tabnav"><button type="button" data-t="1">今日操作</button><button type="button" data-t="2">持倉追蹤</button><button type="button" data-t="3">候選排名</button><button type="button" data-t="4">歷史說明</button></div>
