@@ -637,9 +637,9 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進", label=""):
 
 
 HOLD_TAG = ' <span style="background:#c9a96b;color:#fff;border-radius:10px;padding:0 7px;font-size:11.5px">目前名單</span>'
-RULE_MARK = "<!--RULE-SWAP-UI5-->"  # 版面改版時換標記，下次執行會自動重畫整頁
+RULE_MARK = "<!--RULE-SWAP-UI6-->"  # 版面改版時換標記，下次執行會自動重畫整頁
 
-# 版面色彩與大小選擇（想改回素色，拿掉 build_html 裡的 {UI_CSS} 即可）
+# 版面色彩與大小選擇（素色版在下拉選單「原版素色」）
 UI_CSS = """
 body{background:#FCF8F0 radial-gradient(900px 420px at 8% -60px,rgba(255,178,82,.28),transparent 70%),radial-gradient(800px 400px at 96% 40px,rgba(238,110,96,.18),transparent 70%),radial-gradient(700px 500px at 60% 900px,rgba(90,160,200,.10),transparent 70%);background-repeat:no-repeat}
 .hdr{position:relative;background:linear-gradient(115deg,#c9741a 0%,#d9573f 55%,#8e4a8c 100%);color:#fff;border-radius:20px;padding:20px 24px 16px;box-shadow:0 10px 26px rgba(190,95,40,.28);display:block}
@@ -694,6 +694,7 @@ THEMES = [
         line="rgba(125,80,150,.28)", hair="rgba(230,197,131,.48)", goldg=_GOLD, goldtxt="#f3d995", navtxt="#efe4f7", pill="#f6e8c4",
         shadow="rgba(50,26,74,.30)", shadow2="rgba(60,30,85,.15)", glow1="rgba(141,88,168,.22)", glow2="rgba(212,173,92,.16)",
         titleg=_GOLD_TITLE, titlef="none")),
+    ("classic", "原版素色", None),  # 不套任何配色樣式（停用 <style id="fx">），回到最早的米色版面
 ]
 
 
@@ -701,7 +702,7 @@ def _vars(d):
     return ";".join(f"--{k}:{v}" for k, v in d.items())
 
 
-THEME_CSS = "".join(f'{":root" if i == 0 else f"html[data-theme={k}]"}{{{_vars(v)}}}\n' for i, (k, _, v) in enumerate(THEMES)) + """
+THEME_CSS = "".join(f'{":root" if i == 0 else f"html[data-theme={k}]"}{{{_vars(v)}}}\n' for i, (k, _, v) in enumerate(THEMES) if v) + """
 body{background:#FCF8F0 radial-gradient(900px 420px at 8% -60px,var(--glow1),transparent 70%),radial-gradient(800px 400px at 96% 40px,var(--glow2),transparent 70%);background-repeat:no-repeat}
 .hdr{background:var(--grad);box-shadow:0 14px 34px var(--shadow);padding:24px 28px 20px;border:0}
 .hdr::after{content:"";position:absolute;inset:7px;border:1px solid var(--hair);border-radius:14px;pointer-events:none}
@@ -742,8 +743,20 @@ th{background:var(--deep);color:var(--goldtxt);border-bottom:2px solid var(--acc
 @media print{.tools{display:none}}
 """
 
-# 頁面一開始就套用上次選的配色，避免先閃一下預設色
-THEME_HEAD = """<script>try{var t=localStorage.getItem('pick_theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>"""
+CLASSIC_CSS = """
+html[data-theme=classic] .hdr{position:relative;padding-right:230px}
+html[data-theme=classic] .card.top{min-width:0;overflow:hidden}
+html[data-theme=classic] .tools{position:absolute;top:0;right:0;display:flex;gap:8px;align-items:center}
+html[data-theme=classic] .zsw{display:flex;gap:2px;background:#f3ead6;border:1px solid #e6d8b8;border-radius:20px;padding:3px}
+html[data-theme=classic] .zsw button{border:0;background:transparent;color:#7a6a45;font-weight:700;font-size:13px;font-family:inherit;border-radius:16px;padding:6px 12px;cursor:pointer}
+html[data-theme=classic] .zsw button.on{background:#c9a86a;color:#fff}
+html[data-theme=classic] .thsel{font-weight:700;font-size:13px;font-family:inherit;color:#7a6a45;background:#f3ead6;border:1px solid #e6d8b8;border-radius:20px;padding:8px 10px;cursor:pointer}
+@media(max-width:700px){html[data-theme=classic] .hdr{padding:46px 0 0}}
+@media print{html[data-theme=classic] .tools{display:none}.wrap{zoom:1!important}}
+"""
+
+# 放在 <style id="fx"> 後面：一開始就套用上次選的配色，避免先閃一下預設色
+THEME_HEAD = """<script>try{var t=localStorage.getItem('pick_theme');if(t){document.documentElement.setAttribute('data-theme',t);if(t==='classic')document.getElementById('fx').media='not all'}}catch(e){}</script>"""
 
 ZOOM_UI = ('<div class="tools"><select class="thsel" aria-label="版面配色">' + "".join(f'<option value="{k}">{n}</option>' for k, n, _ in THEMES) + '</select>'
            '<div class="zsw" role="group" aria-label="版面大小"><button type="button" data-z="0.85">小</button>'
@@ -754,7 +767,7 @@ function set(z){w.style.zoom=z;for(var i=0;i<bs.length;i++)bs[i].className=bs[i]
 var z='1';try{z=localStorage.getItem(K)||'1'}catch(e){}set(z);
 for(var i=0;i<bs.length;i++)bs[i].addEventListener('click',function(){var v=this.getAttribute('data-z');set(v);try{localStorage.setItem(K,v)}catch(e){}window.dispatchEvent(new Event('resize'))});
 s.value=h.getAttribute('data-theme')||s.options[0].value;if(!s.value){s.selectedIndex=0}
-s.addEventListener('change',function(){h.setAttribute('data-theme',this.value);try{localStorage.setItem('pick_theme',this.value)}catch(e){}})})();</script>"""
+s.addEventListener('change',function(){h.setAttribute('data-theme',this.value);document.getElementById('fx').media=this.value==='classic'?'not all':'all';try{localStorage.setItem('pick_theme',this.value)}catch(e){}})})();</script>"""
 NAMES = {}  # 代號 -> 名稱
 OUT_DIR = Path("docs")
 CACHE_DIR = Path("cache")
@@ -861,7 +874,7 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
     red_note = (f'<div class="warn" style="font-size:14px;margin:12px 0 0"><b>{"紅燈" if reg_state == 0 else "進場確認期"}：本月建議空手。</b>下方名單與換股指令是「若要持有」的排名結果，僅供觀察；轉回黃／綠燈、且連續 2 個交易日站穩（確認期結束）再依名單進場。</div>'
                 if (reg_state == 0 or reg_pending) else "")
     html_ = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>每月選股報告 {ym}</title><style>{CSS}{REG_CSS}{UI_CSS}{THEME_CSS}</style>{THEME_HEAD}</head><body>{RULE_MARK}<div class="wrap">
+<title>每月選股報告 {ym}</title><style>{CSS}{REG_CSS}{CLASSIC_CSS}</style><style id="fx">{UI_CSS}{THEME_CSS}</style>{THEME_HEAD}</head><body>{RULE_MARK}<div class="wrap">
 <div class="hdr">{ZOOM_UI}<div><h1>每月選股報告 · {ym}</h1>
 <div class="sub">訊號日 {pd.Timestamp(last).date()} 收盤 ｜ 股票池 {universe_n} 檔 ｜ 規則 B：2×營收加速 + 現金流 + 估值便宜 + 動能 ｜ 動能分掉 {sw.MOM_DROP} 或估值分掉 {sw.VAL_DROP} 即換股</div></div>
 <div><span class="pill">月選股：每月 11 日後第一個交易日</span><span class="pill">換股／燈號：每個交易日檢查</span>{"<span class=pill style=background:#fdf0e4;color:#8a4b14>預覽：訊號日早於11日</span>" if pd.Timestamp(last).day < 11 else ""}<span class="pill">最多持有 3 檔等權</span><span class="pill">不設停損</span></div></div>{ZOOM_JS}
