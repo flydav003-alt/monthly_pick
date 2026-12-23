@@ -625,10 +625,11 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進", label=""):
     warns = f'<details class="more w"><summary>⚠ 注意事項 {len(fl)} 項</summary>{warns}</details>' if fl else ""
     _i, _g = str(getattr(r, "industry", "") or ""), str(getattr(r, "group", "") or "")
     ind = f" · {html.escape(_i)}" + (f" › <b>{html.escape(_g)}</b>" if _g else "") if _i else (f" · <b>{html.escape(_g)}</b>" if _g else "")
-    return f"""<div class="card top"><div class="rk">{label or f"第 {int(r.rank)} 名 · {role}"}</div>
+    return f"""<div class="card top"><div class="chead"><div class="rk">{label or f"第 {int(r.rank)} 名 · {role}"}</div>
 <div class="nm">{html.escape(str(r.name))}{fx.badge(r.stock_id)}</div><div class="cd">{r.stock_id} {fx.klink(r.stock_id, "📈 K線")}{ind}</div>
 <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:8px"><div><div class="sc">{r.score:.0f}</div><div class="cd">綜合分(0-100)</div></div>
 <div style="text-align:right"><div class="st">{stars(r.score)}</div><div class="px">收盤 <b>{r.close:,.1f}</b></div><div class="cd">近20日均成交值 {num(r.val20/1e6,0)} 百萬</div></div></div>
+</div>
 <div style="margin-top:10px">{bars}</div><div class="grid">{grid}</div>
 <div class="refh">參考指標</div><div class="grid">{ref}</div>
 <div class="sp"><div>近12個月營收年增<br>{spark_bars(rev_yoy)}</div><div>近6個月股價<br>{spark_line(price_series)}</div></div>
@@ -636,7 +637,7 @@ def pick_card(r, rev_yoy, price_series, ind_count, role="買進", label=""):
 
 
 HOLD_TAG = ' <span style="background:#c9a96b;color:#fff;border-radius:10px;padding:0 7px;font-size:11.5px">目前名單</span>'
-RULE_MARK = "<!--RULE-SWAP-UI4-->"  # 版面改版時換標記，下次執行會自動重畫整頁
+RULE_MARK = "<!--RULE-SWAP-UI5-->"  # 版面改版時換標記，下次執行會自動重畫整頁
 
 # 版面色彩與大小選擇（想改回素色，拿掉 build_html 裡的 {UI_CSS} 即可）
 UI_CSS = """
@@ -672,12 +673,88 @@ th{background:linear-gradient(180deg,#fdf0d2,#f8e6bd)}tbody tr:hover td{backgrou
 @media print{.zsw{display:none}.wrap{zoom:1!important}}
 """
 
-ZOOM_UI = ('<div class="zsw" role="group" aria-label="版面大小"><button type="button" data-z="0.85">小</button>'
-           '<button type="button" data-z="1">中</button><button type="button" data-z="1.18">大</button></div>')
-ZOOM_JS = """<script>(function(){var w=document.querySelector('.wrap'),bs=document.querySelectorAll('.zsw button'),K='pick_zoom';
+# 配色主題（第一個是預設）。選單順序與名稱在 THEMES，要加新配色就多加一組。
+_GOLD = "linear-gradient(135deg,#f7e3a6,#d4ad5c 55%,#b8893a)"
+_GOLD_TITLE = "linear-gradient(100deg,#fff6d8,#e7c578 45%,#fff0c4 70%,#cfa24e)"
+_WHITE_TITLE = "linear-gradient(#fff,#fff)"
+THEMES = [
+    ("ink", "墨黑金", dict(grad="linear-gradient(135deg,#14120f 0%,#2a2621 58%,#453b2b 100%)", deep="#1a1713", main="#4a3c1e", accent="#c9a24f",
+        line="rgba(184,137,58,.42)", hair="rgba(212,173,92,.50)", goldg=_GOLD, goldtxt="#f1d58c", navtxt="#e9dcc0", pill="#f3e3bb",
+        shadow="rgba(30,24,14,.30)", shadow2="rgba(70,52,20,.16)", glow1="rgba(212,173,92,.24)", glow2="rgba(60,50,35,.12)",
+        titleg=_GOLD_TITLE, titlef="none")),
+    ("sapphire", "寶石藍", dict(grad="linear-gradient(135deg,#0d2668 0%,#1d4db8 55%,#3d86e0 100%)", deep="#0d2668", main="#173f9c", accent="#5b93e6",
+        line="rgba(42,99,204,.28)", hair="rgba(190,220,255,.45)", goldg="linear-gradient(135deg,#ffffff,#d9eaff 55%,#a9ccf7)", goldtxt="#ffe29a",
+        navtxt="#e4efff", pill="#eaf3ff", shadow="rgba(23,56,143,.30)", shadow2="rgba(23,56,143,.14)", glow1="rgba(79,151,224,.24)", glow2="rgba(42,99,204,.14)",
+        titleg=_WHITE_TITLE, titlef="drop-shadow(0 2px 8px rgba(5,20,70,.45))")),
+    ("sunset", "橘紅紫", dict(grad="linear-gradient(135deg,#c56a14 0%,#d04f3c 52%,#84428a 100%)", deep="#6e2f4e", main="#a8461f", accent="#e2a35c",
+        line="rgba(208,100,60,.28)", hair="rgba(255,226,190,.50)", goldg="linear-gradient(135deg,#fffaf0,#ffe6bd 55%,#f7c978)", goldtxt="#ffeeb0",
+        navtxt="#fff0e4", pill="#fff4e6", shadow="rgba(178,80,50,.28)", shadow2="rgba(150,70,40,.14)", glow1="rgba(255,178,82,.28)", glow2="rgba(238,110,96,.18)",
+        titleg=_WHITE_TITLE, titlef="drop-shadow(0 2px 8px rgba(90,25,20,.40))")),
+    ("plum", "葡萄梅紫", dict(grad="linear-gradient(135deg,#2a1540 0%,#532970 55%,#85509f 100%)", deep="#2a1540", main="#54296f", accent="#c9a24f",
+        line="rgba(125,80,150,.28)", hair="rgba(230,197,131,.48)", goldg=_GOLD, goldtxt="#f3d995", navtxt="#efe4f7", pill="#f6e8c4",
+        shadow="rgba(50,26,74,.30)", shadow2="rgba(60,30,85,.15)", glow1="rgba(141,88,168,.22)", glow2="rgba(212,173,92,.16)",
+        titleg=_GOLD_TITLE, titlef="none")),
+]
+
+
+def _vars(d):
+    return ";".join(f"--{k}:{v}" for k, v in d.items())
+
+
+THEME_CSS = "".join(f'{":root" if i == 0 else f"html[data-theme={k}]"}{{{_vars(v)}}}\n' for i, (k, _, v) in enumerate(THEMES)) + """
+body{background:#FCF8F0 radial-gradient(900px 420px at 8% -60px,var(--glow1),transparent 70%),radial-gradient(800px 400px at 96% 40px,var(--glow2),transparent 70%);background-repeat:no-repeat}
+.hdr{background:var(--grad);box-shadow:0 14px 34px var(--shadow);padding:24px 28px 20px;border:0}
+.hdr::after{content:"";position:absolute;inset:7px;border:1px solid var(--hair);border-radius:14px;pointer-events:none}
+.hdr h1{font-size:32px;letter-spacing:2px;padding-right:0;width:fit-content;max-width:calc(100% - 280px);background:var(--titleg);-webkit-background-clip:text;background-clip:text;color:transparent;filter:var(--titlef)}
+.hdr .sub{color:rgba(255,255,255,.86)}
+.hdr .pill{background:rgba(0,0,0,.16);border:1px solid var(--hair);color:var(--pill)}
+.tools{position:absolute;top:18px;right:20px;z-index:2;display:flex;gap:8px;align-items:center}
+.zsw{position:static;background:rgba(0,0,0,.24);border:1px solid var(--hair)}.zsw button.on{background:var(--goldg);color:var(--deep)}
+.thsel{font:700 13px/1 inherit;font-family:inherit;color:#fff;background:rgba(0,0,0,.24);border:1px solid var(--hair);border-radius:20px;padding:8px 10px;cursor:pointer}
+.thsel option{background:#fffdf8;color:#2b2b2b}
+.hero{border-radius:16px;box-shadow:0 0 0 1px var(--line),0 10px 24px var(--shadow2)}
+.nav{background:var(--grad);border:1px solid var(--hair);border-radius:28px;padding:6px;margin:14px 0 8px;gap:4px;box-shadow:0 8px 20px var(--shadow);backdrop-filter:none}
+.nav button{background:transparent;border:0;color:var(--navtxt);border-radius:22px;padding:9px 4px;letter-spacing:1px}
+.nav button:hover{background:rgba(255,255,255,.10);box-shadow:none}
+.nav button.on{background:var(--goldg);color:var(--deep);box-shadow:0 3px 10px rgba(0,0,0,.28)}
+h2::before{width:6px;background:var(--goldg)}
+h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent)}
+.h3{color:var(--main);border-bottom:2px solid var(--accent);display:inline-block;padding-bottom:3px}
+details.sec>summary,details.fold>summary{color:var(--main)}
+details.sec{border-color:var(--line);border-left:4px solid var(--accent)}
+.card{border-color:var(--line)}
+.card.top{padding:0 0 16px;border:1px solid var(--accent);border-radius:18px;box-shadow:0 10px 26px var(--shadow2)}
+.card.top::before,.picks>.card.top:nth-child(n)::before{height:4px;background:var(--goldg);z-index:1}
+.card.top>*:not(.chead){margin-left:18px;margin-right:18px}
+.chead{background:var(--grad);color:#fff;padding:20px 18px 14px;border-bottom:2px solid var(--accent)}
+.chead .rk{display:inline-block;background:var(--goldg);color:var(--deep);font-weight:800;border-radius:20px;padding:2px 11px;font-size:12px}
+.chead .nm{color:#fff;font-size:28px;letter-spacing:2px;margin-top:8px}
+.chead .cd,.chead .cd b,.chead .px,.chead .px b{color:rgba(255,255,255,.82)}
+.chead .px b{color:#fff;font-size:17px}
+.chead a{color:var(--goldtxt)!important}
+.card.top .chead .sc{color:var(--goldtxt);font-size:48px;line-height:1.05;text-shadow:0 2px 12px rgba(0,0,0,.35)}
+.chead .st{color:var(--goldtxt);text-shadow:0 0 10px rgba(240,200,100,.45)}
+.sc{color:var(--main)}
+.refh{color:var(--main);letter-spacing:2px;border-top:1px solid var(--line);padding-top:10px}
+th{background:var(--deep);color:var(--goldtxt);border-bottom:2px solid var(--accent)}
+.tw,.box{border-radius:12px}
+@media(max-width:700px){.hdr{padding:62px 18px 18px}.hdr h1{font-size:22px;letter-spacing:0;max-width:100%}.tools{top:15px;right:16px}.nav{border-radius:22px}.nav button{font-size:13px;letter-spacing:0}.chead .nm{font-size:24px}}
+@media print{.tools{display:none}}
+"""
+
+# 頁面一開始就套用上次選的配色，避免先閃一下預設色
+THEME_HEAD = """<script>try{var t=localStorage.getItem('pick_theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>"""
+
+ZOOM_UI = ('<div class="tools"><select class="thsel" aria-label="版面配色">' + "".join(f'<option value="{k}">{n}</option>' for k, n, _ in THEMES) + '</select>'
+           '<div class="zsw" role="group" aria-label="版面大小"><button type="button" data-z="0.85">小</button>'
+           '<button type="button" data-z="1">中</button><button type="button" data-z="1.18">大</button></div></div>')
+ZOOM_JS = """<script>(function(){var w=document.querySelector('.wrap'),bs=document.querySelectorAll('.zsw button'),K='pick_zoom',
+h=document.documentElement,s=document.querySelector('.thsel');
 function set(z){w.style.zoom=z;for(var i=0;i<bs.length;i++)bs[i].className=bs[i].getAttribute('data-z')===z?'on':''}
 var z='1';try{z=localStorage.getItem(K)||'1'}catch(e){}set(z);
-for(var i=0;i<bs.length;i++)bs[i].addEventListener('click',function(){var v=this.getAttribute('data-z');set(v);try{localStorage.setItem(K,v)}catch(e){}window.dispatchEvent(new Event('resize'))})})();</script>"""
+for(var i=0;i<bs.length;i++)bs[i].addEventListener('click',function(){var v=this.getAttribute('data-z');set(v);try{localStorage.setItem(K,v)}catch(e){}window.dispatchEvent(new Event('resize'))});
+s.value=h.getAttribute('data-theme')||s.options[0].value;if(!s.value){s.selectedIndex=0}
+s.addEventListener('change',function(){h.setAttribute('data-theme',this.value);try{localStorage.setItem('pick_theme',this.value)}catch(e){}})})();</script>"""
 NAMES = {}  # 代號 -> 名稱
 OUT_DIR = Path("docs")
 CACHE_DIR = Path("cache")
@@ -784,7 +861,7 @@ def build_html(L, last, prev, perf_prev, rep_notes, universe_n, fresh, hist_html
     red_note = (f'<div class="warn" style="font-size:14px;margin:12px 0 0"><b>{"紅燈" if reg_state == 0 else "進場確認期"}：本月建議空手。</b>下方名單與換股指令是「若要持有」的排名結果，僅供觀察；轉回黃／綠燈、且連續 2 個交易日站穩（確認期結束）再依名單進場。</div>'
                 if (reg_state == 0 or reg_pending) else "")
     html_ = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>每月選股報告 {ym}</title><style>{CSS}{REG_CSS}{UI_CSS}</style></head><body>{RULE_MARK}<div class="wrap">
+<title>每月選股報告 {ym}</title><style>{CSS}{REG_CSS}{UI_CSS}{THEME_CSS}</style>{THEME_HEAD}</head><body>{RULE_MARK}<div class="wrap">
 <div class="hdr">{ZOOM_UI}<div><h1>每月選股報告 · {ym}</h1>
 <div class="sub">訊號日 {pd.Timestamp(last).date()} 收盤 ｜ 股票池 {universe_n} 檔 ｜ 規則 B：2×營收加速 + 現金流 + 估值便宜 + 動能 ｜ 動能分掉 {sw.MOM_DROP} 或估值分掉 {sw.VAL_DROP} 即換股</div></div>
 <div><span class="pill">月選股：每月 11 日後第一個交易日</span><span class="pill">換股／燈號：每個交易日檢查</span>{"<span class=pill style=background:#fdf0e4;color:#8a4b14>預覽：訊號日早於11日</span>" if pd.Timestamp(last).day < 11 else ""}<span class="pill">最多持有 3 檔等權</span><span class="pill">不設停損</span></div></div>{ZOOM_JS}
